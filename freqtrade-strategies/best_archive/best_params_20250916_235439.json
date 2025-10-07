@@ -1,0 +1,23 @@
+{
+  "strategy_name": "ScalperStrategyV3",
+  "params": {
+    "buy": {
+      "rsi_period": 22,
+      "rsi_buy_threshold": 30,
+      "ema_fast_period": 6,
+      "max_leverage": 13.243957823053375
+    },
+    "sell": {
+      "rsi_sell_threshold": 69,
+      "ema_slow_period": 18
+    }
+  },
+  "performance": {
+    "total_profit_pct": 8.28,
+    "sharpe_ratio": 1.225,
+    "max_drawdown_pct": -3.14,
+    "win_rate": 0.8,
+    "profit_factor": 1.57
+  },
+  "timestamp": "20250916_235439"
+}

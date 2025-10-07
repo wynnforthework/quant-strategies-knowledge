@@ -1,0 +1,46 @@
+{
+  "strategy_name": "BestStrategy",
+  "params": {
+    "trailing": {
+      "trailing_stop": true,
+      "trailing_stop_positive": 0.01,
+      "trailing_stop_positive_offset": 0.058,
+      "trailing_only_offset_is_reached": false
+    },
+    "max_open_trades": {
+      "max_open_trades": 3
+    },
+    "buy": {
+      "buy_ema_enabled": false,
+      "buy_fastema": 219,
+      "buy_mfi": 53,
+      "buy_mfi_enabled": true,
+      "buy_rsi": 36,
+      "buy_rsi_enabled": false,
+      "buy_slowema": 118,
+      "buy_trigger": "bb_lower3"
+    },
+    "sell": {
+      "sell_ema_enabled": false,
+      "sell_fastema": 297,
+      "sell_mfi": 90,
+      "sell_mfi_enabled": true,
+      "sell_rsi": 57,
+      "sell_rsi_enabled": false,
+      "sell_slowema": 146,
+      "sell_trigger": "sell-bb_upper4"
+    },
+    "protection": {},
+    "roi": {
+      "0": 0.087,
+      "24": 0.073,
+      "57": 0.017,
+      "91": 0
+    },
+    "stoploss": {
+      "stoploss": -0.069
+    }
+  },
+  "ft_stratparam_v": 1,
+  "export_time": "2025-09-15 21:35:42.009856+00:00"
+}

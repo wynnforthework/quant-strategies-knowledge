@@ -1,0 +1,36 @@
+{
+  "strategy_name": "BestStrategy",
+  "params": {
+    "trailing": {
+      "trailing_stop": true,
+      "trailing_stop_positive": 0.22673,
+      "trailing_stop_positive_offset": 0.2684,
+      "trailing_only_offset_is_reached": true
+    },
+    "max_open_trades": {
+      "max_open_trades": 3
+    },
+    "buy": {
+      "buy_int": 31,
+      "buy_oper": "<R",
+      "buy_real": -0.572
+    },
+    "sell": {
+      "sell_int": 10,
+      "sell_oper": "<",
+      "sell_real": 0.906
+    },
+    "protection": {},
+    "roi": {
+      "0": 0.103,
+      "39": 0.079,
+      "66": 0.019,
+      "154": 0
+    },
+    "stoploss": {
+      "stoploss": -0.081
+    }
+  },
+  "ft_stratparam_v": 1,
+  "export_time": "2025-09-15 21:35:29.654011+00:00"
+}

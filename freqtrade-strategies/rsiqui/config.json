@@ -1,0 +1,9 @@
+{
+    "timeframe": "5m",
+    "max_open_trades": 10,
+    "minimal_roi": {
+      "0": 0.042,
+      "70": 0.028,
+      "152": 0
+    }
+}

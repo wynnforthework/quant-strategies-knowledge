@@ -1,0 +1,34 @@
+{
+  "strategy_name": "GridLikeStrategy",
+  "params": {
+    "trailing": {
+      "trailing_stop": false,
+      "trailing_stop_positive": null,
+      "trailing_stop_positive_offset": 0.0,
+      "trailing_only_offset_is_reached": false
+    },
+    "max_open_trades": {
+      "max_open_trades": 3
+    },
+    "buy": {
+      "buy_adx_max": 27,
+      "buy_ema200_ratio": 0.977
+    },
+    "sell": {
+      "sell_adx_min": 40,
+      "sell_bb_mid_offset": 0.004
+    },
+    "protection": {},
+    "roi": {
+      "0": 0.079,
+      "6": 0.021,
+      "11": 0.013,
+      "22": 0
+    },
+    "stoploss": {
+      "stoploss": -0.04
+    }
+  },
+  "ft_stratparam_v": 1,
+  "export_time": "2025-09-16 22:29:11.168856+00:00"
+}
