@@ -1,0 +1,354 @@
+// 本源码受 Mozilla Public License 2.0 许可约束，可查看 https://mozilla.org/MPL/2.0/
+// © Uncle-Gua
+
+//@version=5
+// 策略设置：定义策略的标题、初始资本和手续费设置
+strategy(title='Box Scalper v4', overlay=true, initial_capital=1000, default_qty_type=strategy.cash, default_qty_value=1000, commission_type=strategy.commission.percent, commission_value=0.04, use_bar_magnifier=false)
+
+// 回测设置：定义回测的开始时间和结束时间
+start = input.time(timestamp('2020-01-01T00:00:00'), group='Back Test', title='Start')  // 开始时间
+finish = input.time(timestamp('2030-12-31T00:00:00'), group='Back Test', title='Finish') // 结束时间
+window = time >= start and time <= finish ? true : false  // 判断当前时间是否在回测窗口内
+
+// *****************************************************************************
+// *                                    Functions                              *
+// *                                   Box Scalper                             *
+// *                              @Author : Uncle-Gua                          *
+// *****************************************************************************
+// zigzag 函数：根据动量方向生成峰顶或谷底
+fn_zigzag(_momentum_direction) =>
+    zz_goingup = _momentum_direction == 1  // 判断价格是否向上
+    zz_goingdown = _momentum_direction == -1  // 判断价格是否向下
+    zz_peak = float(na)  // 初始化峰顶
+    zz_bottom = float(na)  // 初始化谷底
+    zz_peak := high > zz_peak[1] and zz_goingup or zz_goingdown[1] ? high : nz(zz_peak[1])  // 更新峰顶
+    zz_bottom := low < zz_bottom[1] and zz_goingdown or zz_goingup[1] ? low : nz(zz_bottom[1])  // 更新谷底
+    zigzag = zz_goingup and zz_goingdown[1] ? zz_bottom[1] : zz_goingup[1] and zz_goingdown ? zz_peak[1] : na  // 根据条件确定zigzag值
+    zigzag  // 返回 zigzag 值
+
+// RSI 函数：计算多时间框架的 RSI
+fn_rsi(src, len, mtf) =>
+    change = src - src[mtf]  // 计算变化量
+
+    up = math.max(change, 0)  // 取上升部分
+    dn = -math.min(change, 0)  // 取下降部分
+
+    up_change = ta.rma(up, (len * mtf))  // 计算上升变化的RMA
+    dn_change = ta.rma(dn, (len * mtf))  // 计算下降变化的RMA
+    
+    rsi = dn_change == 0 ? 100 : up_change == 0 ? 0 : 100 - (100 / (1 + up_change / dn_change))  // 计算 RSI 值
+
+// QQE 函数：根据 RSI 计算 QQE 上下界
+fn_qqe(len, mtf, smooth, mult)=>
+    wilders = len * 2 - 1  // Wilder 平滑参数
+
+    up = 0.0  // 初始化上界
+    up_rsi = fn_rsi(low, len, mtf)  // 计算低点的 RSI
+    up_ema = ta.ema(up_rsi, smooth)  // 计算 RSI 的平滑 EMA
+    up_atr = math.abs(up_ema[1] - up_ema)  // 计算 ATR
+    up_diff = ta.ema(ta.ema(up_atr, wilders), wilders) * mult  // 计算 ATR 差值
+    up_ma = up_ema - up_diff  // 计算上界均值
+    up := up_ema[1] > up[1] and up_ema > up[1] ? math.max(up_ma, up[1]) : up_ma  // 更新上界
+
+    dn = 0.0  // 初始化下界
+    dn_rsi = fn_rsi(high, len, mtf)  // 计算高点的 RSI
+    dn_ema = ta.ema(dn_rsi, smooth)  // 计算 RSI 的平滑 EMA
+    dn_atr = math.abs(dn_ema[1] - dn_ema)  // 计算 ATR
+    dn_diff = ta.ema(ta.ema(dn_atr, wilders), wilders) * mult  // 计算 ATR 差值
+    dn_ma = dn_ema + dn_diff  // 计算下界均值
+    dn := dn_ema[1] < dn[1] and dn_ema < dn[1] ? math.min(dn_ma, dn[1]) : dn_ma  // 更新下界
+    
+    qqe_up = dn_ema > dn[1] and dn_ema[1] <= dn[2]  // 判断 QQE 上界交叉
+    qqe_dn = up_ema < up[1] and up_ema[1] >= up[2]  // 判断 QQE 下界交叉
+    [qqe_up, qqe_dn]  // 返回 QQE 上下界
+
+// ADX 函数：计算 ADX 指标
+fn_adx(len, smooth) =>
+    up = ta.change(high)  // 计算高点变化
+    dn = -ta.change(low)  // 计算低点变化
+    pdm = na(up) ? na : up > dn and up > 0 ? up : 0  // 计算上升动向
+    mdm = na(dn) ? na : dn > up and dn > 0 ? dn : 0  // 计算下降动向
+    atr = ta.atr(len)  // 计算 ATR
+    plus = fixnan(100 * ta.rma(pdm, len) / atr)  // 计算上升指标
+    minus = fixnan(100 * ta.rma(mdm, len) / atr)  // 计算下降指标
+    sum = plus + minus  // 上下指标之和
+    adx = 100 * ta.rma(math.abs(plus - minus) / (sum == 0 ? 1 : sum), smooth)  // 计算 ADX
+    [plus, minus, adx]  // 返回 plus, minus 和 adx
+
+// 协方差加权移动平均值函数
+fn_covwma(a, b) =>
+    cov = ta.stdev(a, b) / ta.sma(a, b)  // 计算协方差
+    cw = a * cov  // 加权计算
+    covwma = math.sum(cw, b) / math.sum(cov, b)  // 计算加权移动平均值
+
+// SSL 通道函数：根据 HMA 计算上升或下降通道
+fn_ssl(length) =>
+    hh = ta.hma(high, length)  // 计算高点 HMA
+    ll = ta.hma(low, length)  // 计算低点 HMA
+
+    hlv = int(na)  // 初始化 hlv
+    hlv := close > hh ? 1 : close < ll ? -1 : hlv[1]  // 判断价格是否高于 hh 或低于 ll
+    ssl = hlv < 0 ? hh : ll  // 根据 hlv 确定返回值
+
+// ADX 参数设置
+ADX_Group = 'ADX'  // ADX 指标组
+ADX_Length = input.int(14, title='Length', group=ADX_Group, minval=1, step=1)  // 输入 ADX 长度
+ADX_Smooth = input.int(14, title='Smooth', group=ADX_Group, minval=1, step=1)  // 输入 ADX 平滑值
+ADX_Range = input.float(25, title='Range', group=ADX_Group, minval=1, step=1)  // 输入 ADX 范围
+ADX_Trend = input.float(50, title='Trend', group=ADX_Group, minval=1, step=1)  // 输入 ADX 趋势线
+
+[ADX_plus, ADX_minus, ADX] = fn_adx(ADX_Length, ADX_Smooth)  // 计算 ADX 指标
+
+// SSL 通道设置
+SSL_Group = 'SSL'  // SSL 指标组
+SSL_Length = input.int(55, title='Length', group=SSL_Group, minval=1, step=10)  // 输入 SSL 长度
+
+SSL = fn_ssl(SSL_Length)  // 计算 SSL 通道
+
+SSL_color = close > SSL ? #00c3ff : close < SSL ? #ff0062 : na  // 根据 SSL 确定颜色
+plot(SSL, title='SSL', linewidth=3, color=SSL_color)  // 绘制 SSL 指标
+
+// *****************************************************************************
+// *                                   Squeeze Box                             *
+// *                                                                           *
+// *****************************************************************************
+// 压缩盒子参数组设置
+BOX_Group = 'Squeeze Box'  // 压缩盒子组
+BOX_Period = input.int(24, title='Periods', group=BOX_Group, minval=1, step=1)  // 输入周期
+BOX_Deviation = input.int(3, title='Deviation', group=BOX_Group, minval=1, step=1)  // 输入偏差
+BOX_Threshold = input.int(50, title='Threshold', group=BOX_Group, minval=1, step=1)  // 输入阈值
+
+// 定义数据源和压缩盒子的波动范围
+BOX_src = hlc3  // 使用 hlc3 作为数据源
+BOX_ma = fn_covwma(BOX_src, BOX_Period)  // 计算协方差加权移动平均
+BOX_bu = BOX_ma + ta.stdev(BOX_src, BOX_Period) * BOX_Deviation  // 上边界
+BOX_bd = BOX_ma - ta.stdev(BOX_src, BOX_Period) * BOX_Deviation  // 下边界
+
+// 压缩盒子的带宽和压缩百分比
+BOX_bw = (BOX_bu - BOX_bd)  // 计算带宽
+BOX_buh = ta.highest(BOX_bu, BOX_Period)  // 计算上边界最大值
+BOX_bdl = ta.lowest(BOX_bd, BOX_Period)  // 计算下边界最小值
+BOX_rng = BOX_buh - BOX_bdl  // 计算总范围
+BOX_sqp = 100 * BOX_bw / BOX_rng  // 计算压缩百分比
+
+// 压缩盒子绘图
+BOX_sqz = (BOX_sqp < BOX_Threshold) ? 1 : 0  // 确定是否处于压缩状态
+BOX_hh = ta.highest(BOX_src, BOX_Period)  // 计算最高点
+BOX_boxh = BOX_sqz ? BOX_hh : BOX_src  // 压缩时使用最高点
+BOX_ll = ta.lowest(BOX_src, BOX_Period)  // 计算最低点
+BOX_boxl = BOX_sqz ? BOX_ll : BOX_src  // 压缩时使用最低点
+BOX_bh = ta.valuewhen(BOX_sqz, BOX_boxh, 1)  // 确定上边界
+BOX_bl = ta.valuewhen(BOX_sqz, BOX_boxl, 1)  // 确定下边界
+
+// 绘制盒子的颜色
+boxcolor = BOX_src > BOX_bh ? color.lime : BOX_src < BOX_bl ? color.red : color.orange  // 根据位置选择颜色
+bhcolor = BOX_sqz ? boxcolor : na  // 盒子上边界的颜色
+blcolor = BOX_sqz ? boxcolor : na  // 盒子下边界的颜色
+
+bhplot = plot(BOX_bh, color=color.new(boxcolor, 50), title="Box High Level")  // 绘制盒子上边界
+blplot = plot(BOX_bl, color=color.new(boxcolor, 50), title="Box Low Level")  // 绘制盒子下边界
+fill(bhplot, blplot, color=color.new(boxcolor, 87), title="Box Fill")  // 填充盒子区域
+// *****************************************************************************
+// *                                      QQE                                  *
+// *                                   Box Scalper                             *
+// *                              @Author : Uncle-Gua                          *
+// *****************************************************************************
+// 定义 QQE 参数组
+QQE_Group       = 'QQE'  // QQE 参数组
+QQE_Length      = input.int(14, title='RSI Length', group=QQE_Group, minval=1, step=1)  // QQE 的 RSI 长度
+QQE_Mtf         = input.int(5, title='MTF Mult', group=QQE_Group, minval=1, step=1)  // 多时间框架倍数
+QQE_Smooth      = input.int(8, title='RSI Smooth', group=QQE_Group, minval=1, step=1)  // RSI 平滑值
+QQE_Mult        = input.float(4.3, title='QQE Mult', group=QQE_Group, minval=1, step=0.1)  // QQE 倍数
+
+// 使用自定义 QQE 函数计算 QQE 上下交叉信号
+[QQE_up, QQE_dn] = fn_qqe(QQE_Length, QQE_Mtf, QQE_Smooth, QQE_Mult)  // 调用 QQE 函数
+
+// 定义 QQE 的方向变量，用于判断当前趋势
+QQE_direction = 0  // 初始化方向为 0
+QQE_direction := QQE_up ? 1 : QQE_dn ? -1 : nz(QQE_direction[1])  // 如果 QQE 向上，则方向为 1；如果向下则为 -1，否则保持不变
+
+
+// *****************************************************************************
+// *                                    QQE ZONE                               *
+// *                                   Box Scalper                             *
+// *                              @Author : Uncle-Gua                          *
+// *****************************************************************************
+// 定义 QQE 区域参数组
+ZON_Group       = 'QQE ZONE'  // QQE 区域参数组
+ZON_Length      = input.int(5, title='Length', group=ZON_Group, minval=1, step=1)  // 区域的长度
+ZON_Upper       = input.float(75, title='Upper', group=ZON_Group, minval=50, maxval=100, step=1)  // 上限区域
+ZON_Lower       = input.float(22, title='Lower', group=ZON_Group, minval=0, maxval=50, step=1)  // 下限区域
+
+// 计算 QQE 的 RSI 值以及与上、下区域的交叉点
+qqe_rsi = ta.rsi(close, ZON_Length)  // 计算 RSI
+barssince_qqe_up = ta.barssince(QQE_up)  // 自从 QQE 上次向上以来经过的柱数
+barssince_qqe_dn = ta.barssince(QQE_dn)  // 自从 QQE 上次向下来以来经过的柱数
+barssince_rsi_up = ta.barssince(qqe_rsi > ZON_Upper)  // 自从 RSI 超过上限以来经过的柱数
+barssince_rsi_dn = ta.barssince(qqe_rsi < ZON_Lower)  // 自从 RSI 低于下限以来经过的柱数
+
+// 确定 QQE 上下区域是否被强制触发
+qqe_was_force_up = QQE_dn and barssince_qqe_up[1] >= barssince_rsi_up[1]  // 判断是否为强制上升
+qqe_was_force_dn = QQE_up and barssince_qqe_dn[1] >= barssince_rsi_dn[1]  // 判断是否为强制下降
+
+// 设置 ZZ 的颜色，绿色代表强制上升，红色代表强制下降，黑色为默认值
+zzcolor = qqe_was_force_up ? color.lime : qqe_was_force_dn ? color.red : color.black
+
+// 调用 zigzag 函数并绘制 zigzag 线
+ZigZag = fn_zigzag(QQE_direction)
+plot(ZigZag, linewidth=2, color=zzcolor, title='ZigZag', style=plot.style_line)
+
+
+// *****************************************************************************
+// *                                       Box                                 *
+// *                                   Box Scalper                             *
+// *                              @Author : Uncle-Gua                          *
+// *****************************************************************************
+// 定义顶点和底部的变量
+var float zz_top = high  // 初始化顶点为最高价
+var float zz_bot = low  // 初始化底部为最低价
+
+// 获取 zigzag 上升和下降时的价格
+pl = ta.valuewhen(QQE_up, ZigZag, 0)  // QQE 向上时的价格
+ph = ta.valuewhen(QQE_dn, ZigZag, 0)  // QQE 向下时的价格
+
+// 如果 QQE 下降，更新顶点
+if QQE_dn
+    zz_top := nz(high > ph ? high : ph, zz_top[1])  // 更新顶点为较高的值
+
+// 如果 QQE 上升，更新底部
+if QQE_up
+    zz_bot := nz(low < pl ? low : pl, zz_bot[1])  // 更新底部为较低的值
+
+// 绘制顶点和底部作为阻力和支撑线
+plot(zz_top, color=color.aqua, style=plot.style_cross, title='Resistance')  // 绘制阻力线
+plot(zz_bot, color=color.yellow, style=plot.style_cross, title='Support')  // 绘制支撑线
+
+
+// *****************************************************************************
+// *                                Position Setting                           *
+// *                                  Box Scalper                              *
+// *                              @Author : Uncle-Gua                          *
+// *****************************************************************************
+// 定义仓位参数组
+PS_Group        = 'POSITION'  // 仓位设置参数组
+PS_Expect       = input.string('BOTH', title='Expect', group=PS_Group, options=['BOTH','LONG', 'SHORT'])  // 期望方向（多头、空头、双向）
+PS_Mode         = input.string('Capital', title='Mode', group=PS_Group, options=['Capital', 'Equity'])  // 模式（资本或权益）
+PS_Initial      = input.int(100, title='Initial(%)', group=PS_Group, minval=1, maxval=100)  // 初始仓位百分比
+
+
+// *****************************************************************************
+// *                                  Stop Loss                                *
+// *                                Super Scalper                              *
+// *                              @Author : Uncle-Gua                          *
+// *****************************************************************************
+// 定义止损参数组
+TSL_Group       = 'Stop Loss'  // 止损设置参数组
+TSL_SL1         = input.float(3.1, title='Stop Loss Min(%)', group=TSL_Group, minval=0, step=0.1)  // 最小止损百分比
+TSL_SL2         = input.float(9.9, title='Stop Loss Max(%)', group=TSL_Group, minval=0, step=0.1)  // 最大止损百分比
+
+
+// *****************************************************************************
+// *                                  Take Profit                              *
+// *                                  Box Scalper                              *
+// *                              @Author : Uncle-Gua                          *
+// *****************************************************************************
+// 定义止盈参数组
+TP_Group        = 'Take Profit'  // 止盈设置参数组
+TP_Mode         = input.string('Trail', title='Mode', group=TP_Group, options=['Trail', 'Fixed'])  // 模式（追踪或固定）
+TP_Ts1          = input.float(2.1, title='Profit Target 1(%)', group=TP_Group, minval=0, step=0.1)  // 目标利润1
+TP_Ts2          = input.float(1.0, title='Profit Target 2(%)', group=TP_Group, minval=0, step=0.1)  // 目标利润2
+TP_To           = input.float(0.1, title='Trail Offset(%)', group=TP_Group, minval=0, step=0.1)  // 追踪偏移
+
+// 计算以最小价格步长为单位的止盈、追踪止盈和偏移值
+PIP_ts1         = close * TP_Ts1 / syminfo.mintick / 100  // 目标止盈1
+PIP_ts2         = close * TP_Ts2 / syminfo.mintick / 100  // 目标止盈2
+PIP_to          = close * TP_To / syminfo.mintick / 100  // 追踪止盈偏移
+PIP_tp1         = TP_Mode == 'Trail' ? na : PIP_ts1  // 如果选择追踪模式，则目标1无效
+PIP_tp2         = TP_Mode == 'Trail' ? na : PIP_ts2  // 如果选择追踪模式，则目标2无效
+
+// 获取当前品种的符号
+TICKER = syminfo.prefix + ':' + syminfo.ticker  // 当前交易品种符号
+
+// 绘制策略的平均持仓价格
+plot(strategy.position_avg_price, linewidth=2, color=color.white, style=plot.style_linebr, title='Average Price')  // 绘制平均价格
+
+// 获取当前的星期几
+week = dayofweek  // 当前的星期
+
+// 判断多头信号的触发条件
+BULL = (close > SSL and QQE_up and not qqe_was_force_dn and (week != 7 and week != 1 or ADX > ADX_Trend)) or (close > SSL and ta.crossover(close, BOX_bl))  // 多头信号
+
+// 判断空头信号的触发条件
+BEAR = (close < SSL and QQE_dn and not qqe_was_force_up and (week != 7 and week != 1 or ADX > ADX_Trend)) or (close < SSL and ta.crossunder(close, BOX_bh))  // 空头信号
+
+// 计算 ROE（收益率）
+sign = strategy.position_size > 0 ? 1 : strategy.position_size < 0 ? -1 : na  // 根据仓位判断方向
+ROE = sign * (close - strategy.position_avg_price) / strategy.position_avg_price * 100  // 计算收益率
+
+// 多头平仓条件
+if strategy.position_size > 0 and PS_Expect == 'LONG' and BEAR  // 如果仓位为多头且出现空头信号
+    SIZE = str.tostring(math.abs(strategy.position_size))  // 获取仓位大小
+    cl_msg = '{"symbol":"'+TICKER+'","action":"CLOSE","side":"LONG","size":' + SIZE + ',"comment":"CL-L"}'  // 生成平仓信息
+    strategy.close('LONG', comment='CL-L', alert_message=cl_msg)  // 平仓并发送信息
+
+// 空头平仓条件
+if strategy.position_size < 0 and PS_Expect == 'SHORT' and BULL  // 如果仓位为空头且出现多头信号
+    SIZE = str.tostring(math.abs(strategy.position_size))  // 获取仓位大小
+    cl_msg = '{"symbol":"'+TICKER+'","action":"CLOSE","side":"SHORT","size":' + SIZE + ',"comment":"CL-S"}'  // 生成平仓信息
+    strategy.close('SHORT', comment='CL-S', alert_message=cl_msg)  // 平仓并发送信息
+
+// 多头持仓时的止盈止损
+if strategy.position_size > 0
+    redline1 = strategy.position_avg_price * (100 - TSL_SL1) / 100  // 计算止损线1
+    redline2 = strategy.position_avg_price * (100 - TSL_SL2) / 100  // 计算止损线2
+    stoploss = math.max(math.min(zz_bot, redline1), redline2)  // 确定最终止损价格
+    SIZE = str.tostring(math.abs(strategy.position_size))  // 获取仓位大小
+    PIP_tp = ADX > ADX_Range and ADX_plus > ADX_minus and ADX > ADX[1] and ADX < ADX_Trend ? PIP_tp1 : PIP_tp2  // 确定止盈目标
+    PIP_ts = ADX > ADX_Range and ADX_plus < ADX_minus and ADX > ADX[1] and ADX < ADX_Trend ? PIP_ts1 : PIP_ts2  // 确定追踪止盈点
+    tp_msg = '{"symbol":"'+TICKER+'","action":"CLOSE","side":"LONG","size":' + SIZE + ',"comment":"TP-L"}'  // 生成止盈信息
+    sl_msg = '{"symbol":"'+TICKER+'","action":"CLOSE","side":"LONG","size":' + SIZE + ',"comment":"SL-L"}'  // 生成止损信息
+    tr_msg = '{"symbol":"'+TICKER+'","action":"CLOSE","side":"LONG","size":' + SIZE + ',"comment":"TR-L"}'  // 生成追踪止盈信息
+    strategy.exit('CL-L', 'LONG', comment_profit='TP-L', comment_loss='SL-L', comment_trailing='TR-L', stop=stoploss, profit=PIP_tp, trail_points=PIP_ts, trail_offset=PIP_to, alert_profit=tp_msg, alert_loss=sl_msg, alert_trailing=tr_msg)  // 执行多头退出策略
+
+// 空头持仓时的止盈止损
+if strategy.position_size < 0
+    redline1 = strategy.position_avg_price * (100 + TSL_SL1) / 100  // 计算止损线1
+    redline2 = strategy.position_avg_price * (100 + TSL_SL2) / 100  // 计算止损线2
+    stoploss = math.min(math.max(zz_top, redline1), redline2)  // 确定最终止损价格
+    SIZE = str.tostring(math.abs(strategy.position_size))  // 获取仓位大小
+    PIP_tp = ADX > ADX_Range and ADX_plus < ADX_minus and ADX > ADX[1] and ADX < ADX_Trend ? PIP_tp1 : PIP_tp2  // 确定止盈目标
+    PIP_ts = ADX > ADX_Range and ADX_plus > ADX_minus and ADX > ADX[1] and ADX < ADX_Trend ? PIP_ts1 : PIP_ts2  // 确定追踪止盈点
+    tp_msg = '{"symbol":"'+TICKER+'","action":"CLOSE","side":"SHORT","size":' + SIZE + ',"comment":"TP-S"}'  // 生成止盈信息
+    sl_msg = '{"symbol":"'+TICKER+'","action":"CLOSE","side":"SHORT","size":' + SIZE + ',"comment":"SL-S"}'  // 生成止损信息
+    tr_msg = '{"symbol":"'+TICKER+'","action":"CLOSE","side":"SHORT","size":' + SIZE + ',"comment":"TR-S"}'  // 生成追踪止盈信息
+    strategy.exit('CL-S', 'SHORT', comment_profit='TP-S', comment_loss='SL-S', comment_trailing='TR-S', stop=stoploss, profit=PIP_tp, trail_points=PIP_ts, trail_offset=PIP_to, alert_profit=tp_msg, alert_loss=sl_msg, alert_trailing=tr_msg)  // 执行空头退出策略
+
+
+// 多头开仓条件
+if window and strategy.position_size <= 0 and PS_Expect != 'SHORT' and BULL  // 如果当前没有持仓并且多头信号触发
+    size = (PS_Mode == 'Capital' ? strategy.initial_capital : strategy.equity) / close * (PS_Initial / 100)  // 计算开仓大小
+    SIZE = str.tostring(size)  // 转换为字符串
+    op_msg = '{"symbol":"'+TICKER+'","action":"OPEN","side":"LONG","size":' + SIZE + ',"comment":"OP-L@' + str.tostring(close, format.mintick) + '"}'  // 生成开仓信息
+    strategy.entry('LONG', strategy.long, qty=size, comment='OP-L@' + str.tostring(close, format.mintick), alert_message=op_msg)  // 执行开仓操作
+    redline1 = close * (100 - TSL_SL1) / 100  // 计算止损线1
+    redline2 = close * (100 - TSL_SL2) / 100  // 计算止损线2
+    stoploss = math.max(math.min(zz_bot, redline1), redline2)  // 确定最终止损价格
+    tp_msg = '{"symbol":"'+TICKER+'","action":"CLOSE","side":"LONG","size":' + SIZE + ',"comment":"TP-L"}'  // 生成止盈信息
+    sl_msg = '{"symbol":"'+TICKER+'","action":"CLOSE","side":"LONG","size":' + SIZE + ',"comment":"SL-L"}'  // 生成止损信息
+    tr_msg = '{"symbol":"'+TICKER+'","action":"CLOSE","side":"LONG","size":' + SIZE + ',"comment":"TR-L"}'  // 生成追踪止盈信息
+    strategy.exit('CL-L', 'LONG', comment_profit='TP-L', comment_loss='SL-L', comment_trailing='TR-L', stop=stoploss, profit=PIP_tp1, trail_points=PIP_ts1, trail_offset=PIP_to, alert_profit=tp_msg, alert_loss=sl_msg, alert_trailing=tr_msg)  // 设置多头退出条件
+
+// 空头开仓条件
+if window and strategy.position_size >= 0 and PS_Expect != 'LONG' and BEAR  // 如果当前没有持仓并且空头信号触发
+    size = (PS_Mode == 'Capital' ? strategy.initial_capital : strategy.equity) / close * (PS_Initial / 100)  // 计算开仓大小
+    SIZE = str.tostring(size)  // 转换为字符串
+    op_msg = '{"symbol":"'+TICKER+'","action":"OPEN","side":"SHORT","size":' + SIZE + ',"comment":"OP-S@' + str.tostring(close, format.mintick) + '"}'  // 生成开仓条件
+    strategy.entry('SHORT', strategy.short, qty=size, comment='OP-S@' + str.tostring(close, format.mintick), alert_message=op_msg)// 执行开仓操作
+    redline1 = close * (100 + TSL_SL1) / 100// 计算止损线1
+    redline2 = close * (100 + TSL_SL2) / 100// 计算止损线2
+    stoploss = math.min(math.max(zz_top, redline1), redline2)// 确定最终止损价格
+    tp_msg = '{"symbol":"'+TICKER+'","action":"CLOSE","side":"SHORT","size":' + SIZE + ',"comment":"TP-S"}'// 生成止盈信息
+    sl_msg = '{"symbol":"'+TICKER+'","action":"CLOSE","side":"SHORT","size":' + SIZE + ',"comment":"SL-S"}'// 生成止损信息
+    tr_msg = '{"symbol":"'+TICKER+'","action":"CLOSE","side":"SHORT","size":' + SIZE + ',"comment":"TR-S"}'// 生成追踪止盈信息
+    strategy.exit('CL-S', 'SHORT', comment_profit='TP-S', comment_loss='SL-S', comment_trailing='TR-S', stop=stoploss, profit=PIP_tp1, trail_points=PIP_ts1, trail_offset=PIP_to, alert_profit=tp_msg, alert_loss=sl_msg, alert_trailing=tr_msg) // 设置空头退出条件
+

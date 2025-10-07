@@ -1,0 +1,111 @@
+//@version=5
+strategy("Q-Trend Strategy", overlay=true, initial_capital = 100, default_qty_value = 0.02, commission_value = 0.06)
+// 定义策略，命名为 "Q-Trend Strategy"，在图表上叠加绘制策略，初始资金为 100，默认下单量为 0.02，佣金为 0.06%
+
+// Inputs
+src = input(close, "Source", group = "Main settings")
+// 选择源数据，默认为收盘价，属于 "Main settings" 组
+
+p = input.int(200, "Trend period", group = "Main settings", tooltip = "Changes STRONG signals' sensitivity.", minval = 1)
+// 设置趋势周期，默认为 200，最小值为 1，周期越大，信号越平滑
+
+atr_p = input.int(14, "ATR Period", group = "Main settings", minval = 1)
+// 设置 ATR 的周期，默认为 14，ATR 用于计算波动性
+
+mult = input.float(1.0, "ATR Multiplier", step = 0.1, group = "Main settings", tooltip = "Changes sensitivity: higher period = higher sensitivity.")
+// 设置 ATR 的倍数，默认为 1.0，影响波动带的距离
+
+mode = input.string("Type A", "Signal mode", options = ["Type A", "Type B"], group = "Mode")
+// 设置信号模式，有 "Type A" 和 "Type B" 两种选择，影响信号生成的条件
+
+use_ema_smoother = input.string("No", "Smooth source with EMA?", options = ["Yes", "No"], group = "Source")
+// 是否使用 EMA 平滑源数据，默认 "No" 不平滑
+
+src_ema_period = input.int(3, "EMA Smoother period", group = "Source")
+// 如果使用 EMA 平滑源数据，指定 EMA 的周期，默认为 3
+
+color_bars = input(false, "Color bars?", group = "Addons")
+// 是否为 K 线柱体着色，默认为不着色
+
+show_tl = input(false, "Show trend line?", group = "Addons")
+// 是否显示趋势线，默认为不显示
+
+// Calculations
+src := use_ema_smoother == "Yes" ? ta.ema(src, src_ema_period) : src
+// 如果选择平滑源数据，则使用 EMA 平滑源数据，否则直接使用原始源数据
+
+h = ta.highest(src, p)
+// 计算在趋势周期 `p` 内的最高价
+
+l = ta.lowest(src, p)
+// 计算在趋势周期 `p` 内的最低价
+
+d = h - l
+// 计算最高价与最低价之间的差值（振幅）
+
+m = (h + l) / 2
+// 计算最高价和最低价的中间值
+
+m := bar_index > p ? m[1] : m
+// 如果当前柱的索引大于趋势周期 `p`，则取前一根柱子的中间值，否则保持当前的中间值
+
+atr = ta.atr(atr_p)[1]
+// 计算 ATR，用于衡量市场波动性，使用 ATR 周期 `atr_p`
+
+epsilon = mult * atr
+// 计算波动带距离，ATR 的倍数决定波动带的宽度
+
+change_up = (mode == "Type B" ? ta.cross(src, m + epsilon) : ta.crossover(src, m + epsilon)) or src > m + epsilon
+// 检测价格上穿波动带的情况，"Type B" 模式下使用交叉判断，"Type A" 模式下使用交叉上穿
+
+change_down = (mode == "Type B" ? ta.cross(src, m - epsilon) : ta.crossunder(src, m - epsilon)) or src < m - epsilon
+// 检测价格下穿波动带的情况，"Type B" 模式下使用交叉判断，"Type A" 模式下使用交叉下穿
+
+m := (change_up or change_down) and m != m[1] ? m : change_up ? m + epsilon : change_down ? m - epsilon : nz(m[1], m)
+// 更新趋势线的中间值，如果检测到上下穿并且当前中间值不同于前一柱子，则更新中间值，否则根据上下穿情况调整趋势线位置
+
+// Plotting the trend line
+plot(show_tl ? m : na, "Trend Line", color=color.new(color.blue, 0), linewidth=2)
+// 如果选择显示趋势线，则绘制趋势线，颜色为蓝色，线宽为 2
+
+// Optional: Color bars based on the trend direction
+barcolor(color_bars ? (change_up ? color.green : change_down ? color.red : na) : na)
+// 如果选择为 K 线着色，根据趋势方向为 K 线着色，上升趋势为绿色，下降趋势为红色
+
+// Multiplier for ATR
+Multiplier = input(2, "Atr Multiplier")
+// ATR 倍数，默认为 2
+
+atrlength = input(14, "ATR Length")
+// ATR 周期，默认为 14
+
+offset = input(0.5, "Trail offset")
+// 追踪止损的偏移，默认为 0.5
+
+longCondition = change_up
+// 定义多单条件，当价格上穿波动带时触发
+
+if (longCondition)
+    strategy.entry("Long", strategy.long)
+// 当满足多单条件时，进入多单
+
+// Define trailing stop for long positions
+trailStopLong = ta.atr(atrlength) * Multiplier
+// 计算多单的追踪止损点，使用 ATR 作为参考
+
+strategy.exit("Exit Long", "Long", trail_points = trailStopLong, trail_offset = trailStopLong * offset)
+// 为多单设置追踪止损，根据 ATR 的倍数和偏移设置
+
+shortCondition = change_down
+// 定义空单条件，当价格下穿波动带时触发
+
+if (shortCondition)
+    strategy.entry("Short", strategy.short)
+// 当满足空单条件时，进入空单
+
+// Define trailing stop for short positions
+trailStopShort = ta.atr(atrlength) * Multiplier
+// 计算空单的追踪止损点，使用 ATR 作为参考
+
+strategy.exit("Exit Short", "Short", trail_points = trailStopShort, trail_offset = trailStopShort * offset)
+// 为空单设置追踪止损，根据 ATR 的倍数和偏移设置

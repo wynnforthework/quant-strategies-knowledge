@@ -1,0 +1,56 @@
+//@version=5
+strategy("小马丁", overlay=true, pyramiding=28, 
+         initial_capital=10000, 
+         default_qty_type=strategy.cash, 
+         default_qty_value=100, 
+         commission_type=strategy.commission.percent, 
+         commission_value=0.06,
+         slippage=1)
+
+// Backtest Window
+start_time   = input.time(defval=timestamp("01 April 2021 20:00"), group = "Backtest Window", title="Start Time")
+end_time     = input.time(defval=timestamp("01 Aug 2030 20:00"),   group = "Backtest Window", title="End Time")
+window() => time >= start_time and time <= end_time
+
+// Inputs
+usdt_order_amount = input.float(100, title="USDT开单金额", group="Order Settings")
+posCount = input.int(20, "最大订单数", group = 'Order Settings')
+next_entry = input.float(2.5, "跌幅百分比开单%", group = 'Order Settings', step=0.1)
+oa_lookback = input.int(88, "跌幅多少根K线后禁止下单", group = 'Order Settings')
+multiply_trigger = input.int(5, "开单多少单后开启倍投", group = 'Order Settings')
+multiplier = input.int(2, "开单倍数", group = 'Order Settings')
+tp_all = input.float(10.0, "止盈百分比", group = 'Risk - Take Profit', step=0.1) / 100
+sl_on = input.bool(false, "启用或者关闭止损", group = 'Stop Loss')
+stopLoss = input.float(3, "跌幅多少%后止损", group = 'Stop Loss', step=0.1) / 100
+cool_down = input.int(3, "止盈后冷却期（K线数量）", group = "Order Settings")
+
+// State Variables
+var float last_entry_price = na
+var int last_entry_bar = na
+var int order_count = 0
+var int last_profit_bar = na  // Variable to store the bar index at the last profit event
+
+// Entry Logic
+if (window() and (na(last_entry_price) or (close < last_entry_price * (1 - next_entry / 100) and bar_index > last_entry_bar + oa_lookback)) and (na(last_profit_bar) or bar_index > last_profit_bar + cool_down)) 
+    qty = usdt_order_amount / close * (order_count >= multiply_trigger ? multiplier : 1)
+    strategy.entry("Long", strategy.long, qty=qty)
+    last_entry_price := close
+    last_entry_bar := bar_index
+    order_count += 1
+
+
+// Profit target logic
+if (strategy.position_size > 0 and (close - strategy.position_avg_price) / strategy.position_avg_price >= tp_all) 
+    strategy.close_all("Take Profit")
+    last_entry_price := na
+    last_entry_bar := bar_index
+    last_profit_bar := bar_index  // Update the last profit bar index
+    order_count := 0
+
+
+// Stop loss logic
+if (sl_on and strategy.position_size > 0 and (strategy.position_avg_price - close) / strategy.position_avg_price >= stopLoss) 
+    strategy.close_all("Stop Loss")
+    last_entry_price := na
+    last_entry_bar := bar_index
+    order_count := 0

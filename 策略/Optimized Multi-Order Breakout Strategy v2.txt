@@ -1,0 +1,73 @@
+//@version=5
+strategy("Optimized Multi-Order Breakout Strategy v2", overlay=true, initial_capital=10000, default_qty_type=strategy.percent_of_equity, default_qty_value=10, pyramiding=100)
+
+// Parameters
+risk_per_trade = input.float(0.5, "Risk Per Trade (%)")
+lookback = input(20, "Lookback Period")
+breakout_mult = input.float(2.0, "Breakout Multiplier")
+stop_loss_percent = input.float(1.5, "Stop Loss Percentage")
+take_profit_percent = input.float(3.0, "Take Profit Percentage")
+max_positions = input(3, "Maximum Open Positions")
+atr_period = input(14, "ATR Period")
+ma_len = input(100, "MA Length")
+rsi_period = input(14, "RSI Period")
+rsi_overbought = input(70, "RSI Overbought")
+rsi_oversold = input(30, "RSI Oversold")
+
+// Calculate indicators
+[middle, upper, lower] = ta.bb(close, lookback, breakout_mult)
+atr = ta.atr(atr_period)
+sar = ta.sar(0.02, 0.02, 0.2)
+ma = ta.ema(close, ma_len)
+rsi = ta.rsi(close, rsi_period)
+
+// Entry conditions
+long_condition = close > upper and close > sar and close > ma and rsi > rsi_oversold and rsi < rsi_overbought
+
+// Exit conditions
+exit_condition = ta.crossunder(close, middle) or ta.crossunder(close, sar)
+
+// Count open positions
+var open_positions = 0
+
+// Dynamic position sizing
+position_size = (strategy.equity * risk_per_trade/100) / (close * stop_loss_percent / 100)
+
+// Trend filter
+trend_filter = ta.ema(close, 200) < close
+
+// Strategy execution
+if (long_condition and open_positions < max_positions and atr > ta.sma(atr, 100) and position_size > 0 and trend_filter)
+    strategy.entry("Long " + str.tostring(open_positions + 1), strategy.long, qty=position_size)
+    open_positions := open_positions + 1
+
+// Apply trailing stop loss and take profit to each position
+for i = 1 to max_positions
+    strategy.exit("TP/SL " + str.tostring(i), "Long " + str.tostring(i), 
+                  stop=strategy.position_avg_price * (1 - stop_loss_percent/100),
+                  limit=strategy.position_avg_price * (1 + take_profit_percent/100),
+                  trail_points=atr * 2,
+                  trail_offset=atr)
+
+// Close all positions on exit condition
+if (exit_condition and open_positions > 0)
+    strategy.close_all()
+    open_positions := 0
+
+// Plot
+plot(upper, "Upper BB", color.blue)
+plot(lower, "Lower BB", color.blue)
+plot(middle, "Middle BB", color.orange)
+plot(sar, "SAR", color.purple, style=plot.style_cross)
+plot(ma, "EMA", color.white)
+
+// Plot RSI
+hline(rsi_overbought, "RSI Overbought", color.red)
+hline(rsi_oversold, "RSI Oversold", color.green)
+plot(rsi, "RSI", color.yellow, display=display.none)
+
+// Background color for trend
+
+// Alerts
+alertcondition(long_condition, title="Long Entry", message="Long entry signal")
+alertcondition(exit_condition, title="Exit", message="Exit signal")

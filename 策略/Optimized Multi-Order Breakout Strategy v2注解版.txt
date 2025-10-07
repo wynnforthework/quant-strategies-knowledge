@@ -1,0 +1,116 @@
+//@version=5
+strategy("Optimized Multi-Order Breakout Strategy v2", overlay=true, initial_capital=10000, default_qty_type=strategy.percent_of_equity, default_qty_value=10, pyramiding=100)
+// 定义策略的名称、初始资金为10000、每次交易使用的资金为账户资产的10%，允许最大100次加仓（pyramiding）
+
+// Parameters
+risk_per_trade = input.float(0.5, "Risk Per Trade (%)")
+// 每笔交易的风险占账户总资金的百分比，默认为0.5%
+lookback = input(20, "Lookback Period")
+// 布林带的回溯周期，默认为20
+breakout_mult = input.float(2.0, "Breakout Multiplier")
+// 布林带的倍数，默认为2.0
+stop_loss_percent = input.float(1.5, "Stop Loss Percentage")
+// 止损百分比，默认为1.5%
+take_profit_percent = input.float(3.0, "Take Profit Percentage")
+// 止盈百分比，默认为3.0%
+max_positions = input(3, "Maximum Open Positions")
+// 最大持仓数量，默认为3
+atr_period = input(14, "ATR Period")
+// ATR指标的周期，默认为14
+ma_len = input(100, "MA Length")
+// 移动平均线的周期，默认为100
+rsi_period = input(14, "RSI Period")
+// RSI指标的周期，默认为14
+rsi_overbought = input(70, "RSI Overbought")
+// RSI超买水平，默认为70
+rsi_oversold = input(30, "RSI Oversold")
+// RSI超卖水平，默认为30
+
+// Calculate indicators
+[middle, upper, lower] = ta.bb(close, lookback, breakout_mult)
+// 计算布林带的中轨、上轨和下轨，使用回溯周期lookback和布林带倍数breakout_mult
+atr = ta.atr(atr_period)
+// 计算ATR（平均真实波动范围），周期为atr_period
+sar = ta.sar(0.02, 0.02, 0.2)
+// 计算SAR抛物线指标，起始步长为0.02，步长为0.02，最大步长为0.2
+ma = ta.ema(close, ma_len)
+// 计算指数移动平均线，周期为ma_len
+rsi = ta.rsi(close, rsi_period)
+// 计算RSI指标，周期为rsi_period
+
+// Entry conditions
+long_condition = close > upper and close > sar and close > ma and rsi > rsi_oversold and rsi < rsi_overbought
+// 定义多头入场条件：当前价格大于布林带上轨、SAR值、EMA值，且RSI处于超卖和超买之间
+
+// Exit conditions
+exit_condition = ta.crossunder(close, middle) or ta.crossunder(close, sar)
+// 定义退出条件：价格向下穿过布林带中轨或SAR值
+
+// Count open positions
+var open_positions = 0
+// 定义变量open_positions，用于记录当前持仓数量，初始值为0
+
+// Dynamic position sizing
+position_size = (strategy.equity * risk_per_trade / 100) / (close * stop_loss_percent / 100)
+// 动态调整头寸大小：每笔交易的风险根据账户资金和止损百分比计算出头寸规模
+
+// Trend filter
+trend_filter = ta.ema(close, 200) < close
+// 趋势过滤器：仅在价格高于200周期的EMA时交易
+
+// Strategy execution
+if (long_condition and open_positions < max_positions and atr > ta.sma(atr, 100) and position_size > 0 and trend_filter)
+// 策略执行：如果满足多头入场条件、持仓数量小于最大持仓数量、ATR大于其100周期的SMA、且趋势过滤器为真时
+    strategy.entry("Long " + str.tostring(open_positions + 1), strategy.long, qty=position_size)
+    // 开多单，头寸数量为计算得出的position_size
+    open_positions := open_positions + 1
+    // 增加持仓计数
+
+// Apply trailing stop loss and take profit to each position
+for i = 1 to max_positions
+    strategy.exit("TP/SL " + str.tostring(i), "Long " + str.tostring(i), 
+                  stop=strategy.position_avg_price * (1 - stop_loss_percent / 100),
+                  // 设定止损价为入场价格减去止损百分比
+                  limit=strategy.position_avg_price * (1 + take_profit_percent / 100),
+                  // 设定止盈价为入场价格加上止盈百分比
+                  trail_points=atr * 2,
+                  // 设定移动止损的距离为ATR的2倍
+                  trail_offset=atr)
+                  // 移动止损的偏移为ATR
+
+// Close all positions on exit condition
+if (exit_condition and open_positions > 0)
+// 如果满足退出条件且有持仓
+    strategy.close_all()
+    // 平掉所有持仓
+    open_positions := 0
+    // 持仓数量归0
+
+// Plot
+plot(upper, "Upper BB", color.blue)
+// 绘制布林带上轨，颜色为蓝色
+plot(lower, "Lower BB", color.blue)
+// 绘制布林带下轨，颜色为蓝色
+plot(middle, "Middle BB", color.orange)
+// 绘制布林带中轨，颜色为橙色
+plot(sar, "SAR", color.purple, style=plot.style_cross)
+// 绘制SAR，颜色为紫色，样式为十字线
+plot(ma, "EMA", color.white)
+// 绘制EMA，颜色为白色
+
+// Plot RSI
+hline(rsi_overbought, "RSI Overbought", color.red)
+// 绘制RSI超买水平线，颜色为红色
+hline(rsi_oversold, "RSI Oversold", color.green)
+// 绘制RSI超卖水平线，颜色为绿色
+plot(rsi, "RSI", color.yellow, display=display.none)
+// 绘制RSI，颜色为黄色，但不在主图表中显示
+
+// Background color for trend
+// 可以在这里添加背景颜色用于区分趋势（代码未实现）
+
+// Alerts
+alertcondition(long_condition, title="Long Entry", message="Long entry signal")
+// 设置多头入场的警报条件，当满足long_condition时触发
+alertcondition(exit_condition, title="Exit", message="Exit signal")
+// 设置退出的警报条件，当满足exit_condition时触发

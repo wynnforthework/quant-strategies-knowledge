@@ -1,0 +1,252 @@
+// This Pine Script™ code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © gambogam - Dual Ema Mean Reversion version 8.0
+// @version=5
+// 导入 OrderEncoder 库
+import gambogam/OrderEncoder/3 as JsonStr
+
+// 定义策略的基础设置
+strategy("VT-Lite", 
+     overlay=false, // 不在图表上叠加显示
+     currency=currency.USDT, // 设定货币为 USDT
+     initial_capital=50, // 初始资金 50 USDT
+     default_qty_type=strategy.percent_of_equity, // 每笔订单默认以账户净值的百分比为基础
+     default_qty_value=10, // 每笔订单默认使用净值的 10%
+     commission_type=strategy.commission.percent, // 设置佣金类型为百分比
+     commission_value=0.2, // 设置佣金比例为 0.2%
+     pyramiding=99 // 最大允许开仓的数量（允许重叠订单）
+     )
+
+// 生成订单名称
+generateOrderName(float _sizePct, int _totalOrder) =>
+    tradeStr        = str.tostring(_totalOrder + strategy.opentrades + 1) // 生成交易编号
+    tradeName       = "L" + tradeStr + "-" + str.tostring(_sizePct, format = format.percent) // 生成订单名称，包括大小百分比
+
+// 计算订单的数量
+calculateQty(float _sizePct, float _price, int _qtyPrecision, float _multiplier, float _minimum) =>
+    sizeUsdt        = strategy.equity * _sizePct / 100 // 根据账户净值和订单百分比计算订单的美元价值
+    orderSize       = math.round((sizeUsdt / _price), _qtyPrecision) * _multiplier // 根据价格计算订单的数量，并四舍五入到指定精度
+    orderSize       := _minimum > orderSize ? _minimum : orderSize // 如果订单数量小于最小值，则设置为最小值
+
+// 检查冷却时间是否已过
+isCd(int _lastEntryAt, int _lastExitAt, int _entryCd, int _exitCd) => 
+    isBuyCdPassed       = bar_index > _lastEntryAt + _entryCd // 检查买入冷却时间是否已过
+    isExitCdPassed      = bar_index > _lastExitAt + _exitCd // 检查卖出冷却时间是否已过
+    isCdPassed          = isExitCdPassed and isBuyCdPassed // 如果两个冷却时间都已过，则返回 true
+
+// 定义输入组，用于组织不同的输入选项
+var inputGroupTime          = "Backtest Time Period" // 回测时间段设置组
+var inputGroupBrokerSettings= "Broker settings" // 经纪商设置组
+var inputGroupCoolDown      = "Cooldown settings" // 冷却时间设置组
+var inputGroupEntry         = "Entry settings" // 进场设置组
+var inputGroupReentry       = "Re-entry settings" // 再次进场设置组
+var inputGroupExit          = "Exit settings" // 出场设置组
+var inputIndicatorSetting   = "ATR Bands settings" // ATR 带设置组
+var inputLongTermSetting    = "Long term settings" // 长期设置组
+var inputVolatilitySetting  = "Volatility settings" // 波动率设置组
+
+// 时间过滤器的输入
+i_useDateFilter     = input.bool(true, title="Begin Backtest at Start Date", group=inputGroupTime) // 是否使用时间过滤器
+i_backtestStartDate = input.time(timestamp("Jan 1 2023 00:00:00"), title="Start Date", group=inputGroupTime) // 设定回测开始日期
+
+// 交易设置输入
+i_AlertName         = input.string(title="AlertName", defval="DEFAULT", group = inputGroupBrokerSettings) // 设置警报名称
+i_PricePrecision    = input.int(title="Price precision", defval=7, group = inputGroupBrokerSettings) // 设置价格精度
+i_QtyPrecision      = input.int(title="Order qty precision", defval=2, group = inputGroupBrokerSettings) // 设置订单数量精度
+i_QtyMinimum        = input.float(title="Order qty minimum", defval=0, group = inputIndicatorSetting) // 设置订单最小数量
+
+
+// 指标设置输入
+i_EmaShortLength    = input.int(title="Short-term EMA Length", defval=60, group = inputIndicatorSetting) // 设置短期 EMA 的长度
+i_ATRPeriod         = input.int(title="ATR Period", defval=100, group = inputIndicatorSetting) // 设置 ATR 的周期
+i_ATRBand           = input.float(title="ATR Band Distance", defval=1, group = inputIndicatorSetting) // 设置 ATR 带的距离
+i_ATRStretch        = input.float(title="ATR Buy Stretch", defval=1, group = inputIndicatorSetting) // 设置 ATR 买入拉伸值
+
+// 进场设置输入
+i_EmaVolLength      = input.int(title="Volatility EMA Length", defval=5, group = inputVolatilitySetting) // 设置波动率 EMA 长度
+i_VThreshold        = input.float(title="Volatility Threshold", defval=1.2, group = inputVolatilitySetting) // 设置波动率阈值
+
+// 策略的输入源选择，允许用户从“关闭”、“低”或“ATR债券”中进行选择
+i_EntrySrc          = input.string(title="Entry Source", defval="ATR Bond", options=["Close", "Low", "ATR Bond"], group = inputGroupEntry)
+
+// 策略的初始订单大小百分比，默认为可用股本的45%
+i_L1OrderSize       = input.float(title="Initial Order %", defval=45, group = inputGroupEntry)
+
+
+// 再次进场设置输入
+i_ReentryMax        = input.int(title="Reentry Max Order", defval=1, group = inputGroupReentry) // 设置最大再进场订单数
+i_ReentryMultiplier = input.float(title="Reentry Multiplier", defval=2, group = inputGroupReentry) // 设置再进场乘数
+i_ReentryDiscount   = input.float(title="Reentry Discount", defval=20, group = inputGroupReentry) // 设置再进场折扣
+
+// 出场设置输入
+i_SellSrc           = input.source(title="Sell Price Source", defval=close, group = inputGroupExit) // 设置卖出价格来源
+i_SellBand          = input.string(title="Sell Band", defval="Top", options=["Top2x", "Top", "Mid", "Bot"], group = inputGroupExit) // 设置卖出带位置
+i_SellVolatility    = input.bool(true, title="Wait til calm", group=inputGroupExit) // 设置是否等待波动率平静
+
+// 冷却时间设置输入
+i_EntryCd           = input.int(title="Entry cooldown", defval=10, group = inputGroupCoolDown) // 设置进场冷却时间
+i_ExitCd            = input.int(title="Exit cooldown", defval=10, group = inputGroupCoolDown) // 设置出场冷却时间
+
+// 获取 ATR 带的值
+emaShortTerm    = ta.ema(close, i_EmaShortLength) // 计算短期 EMA
+atrValue        = ta.atr(i_ATRPeriod) // 计算 ATR 值
+atrBandTop      = emaShortTerm + (atrValue * i_ATRBand) // 计算 ATR 带顶部
+atrBandTop2x    = emaShortTerm + (atrValue * i_ATRBand * 2) // 计算 ATR 带顶部的两倍
+atrBandBot      = emaShortTerm - (atrValue * i_ATRBand) // 计算 ATR 带底部
+
+// 获取长期均线（SMA）的值
+sellBand        = i_SellBand // 选择卖出带位置
+
+// 波动率的 EMA 计算
+emaVol          = ta.ema(close, i_EmaVolLength) // 计算波动率 EMA
+volatility      = emaVol - close > 0 ? (emaVol - close)/emaVol*100 : (emaVol - close)/emaVol*100 // 计算波动率百分比
+
+// 初始化变量
+var string symbol = syminfo.basecurrency + "-USDT" // 设定交易对符号
+var string message = "" // 初始化消息变量
+var float price_limit   = na // 初始化价格限制
+var int lastEntryAt     = bar_index - i_EntryCd // 初始化最后进场的时间
+var int lastExitAt      = bar_index - i_ExitCd // 初始化最后出场的时间
+var int lastFilledAt    = na // 初始化最后订单完成的时间
+var int totalOrder      = 0 // 初始化总订单数量
+var int openLimits      = 0 // 初始化未完成订单数量
+var int buyAtIndex      = na // 初始化买入索引
+var bool isBuyCondition     = false // 初始化买入条件
+var bool isSellCondition    = false // 初始化卖出条件
+var bool isCancelCondition  = false // 初始化取消订单条件
+var bool alertBuy           = false // 初始化买入警报
+var bool alertSell          = false // 初始化卖出警报
+var bool alertCancel        = false // 初始化取消订单警报
+
+// 检查是否在交易窗口中
+inTradeWindow = not i_useDateFilter or time >= i_backtestStartDate // 如果不使用时间过滤器或者当前时间超过回测开始时间，则在交易窗口中
+
+// 如果在交易窗口中
+if inTradeWindow
+    // 初始化交易条件为 false
+    isBuyCondition      := false
+    isSellCondition     := false
+    isCancelCondition   := false
+    alertBuy            := false
+    alertSell           := false
+    alertCancel         := false
+
+    // 购买条件检查
+    if barstate.isconfirmed and openLimits < i_ReentryMax + 1
+        // 检查是否满足冷却期条件
+        isCdPassed          = isCd(lastEntryAt, lastExitAt, i_EntryCd, i_ExitCd)
+        // 检查是否未超过最大重入次数
+        isBelowMax          = strategy.opentrades <= i_ReentryMax
+        // 检查是否波动性超过阈值
+        isAboveThreshold    = volatility > i_VThreshold
+        // 检查当前价格是否低于ATR带下轨
+        isBelowMid          = close < atrBandBot
+        // 设置买入条件
+        setupCondition      = (isCdPassed and isBelowMax and isAboveThreshold and isBelowMid)
+        isBuyCondition      := setupCondition 
+
+    // 取消条件检查
+    if barstate.isconfirmed and openLimits > 0 
+        // 检查当前价格是否高于ATR带下轨
+        isRaising           = close > atrBandBot
+        // 确保有开放的交易
+        isNotEmpty          = strategy.opentrades > 0
+        // 设置取消条件
+        isCancelCondition   := isRaising
+
+    // 卖出条件检查
+    if  barstate.isconfirmed and strategy.opentrades > 0 
+        // 根据卖出带选择卖出价格
+        sellPrice           = switch sellBand
+            "Top2x"     => atrBandTop2x
+            "Top"       => atrBandTop
+            "Mid"       => emaShortTerm
+            "Bot"       => atrBandBot
+        // 检查波动性是否符合卖出条件
+        isVolatilityOk      =  i_SellVolatility ? volatility >= 0 : true
+        // 短期内价格是否高于卖出价格
+        isShortTermClose    =  i_SellSrc > sellPrice
+        // 设置卖出条件
+        isSellCondition     := isShortTermClose and isVolatilityOk
+
+
+// 取消限制条件
+if isCancelCondition
+    // 设置价格限制为无
+    price_limit := na
+    // 取消开放的交易限制
+    openLimits  := 0
+    // 设置取消提醒为真
+    alertCancel := true
+    // 设置买入索引为无
+    buyAtIndex  := na
+    // 创建取消限制消息
+    message     := JsonStr.createCancelLimitMessage(i_AlertName, symbol, close)
+
+    // 发送取消限制提醒
+    alert(message, alert.freq_once_per_bar)
+    // 取消所有策略订单
+    strategy.cancel_all()
+
+// 开放限制条件
+if isBuyCondition
+    // 更新全局变量
+    lastEntryAt     := bar_index
+    buyAtIndex      := bar_index
+    openLimits      += 1
+    alertBuy        := true
+    
+    // 设置开仓价格
+    distance        = atrValue * i_ATRStretch
+    discountRate    = (100-i_ReentryDiscount)/100
+    discount        = math.pow(discountRate, strategy.opentrades)
+    entryPrice      = switch i_EntrySrc
+        "Close"       => close
+        "Low"         => low
+        "ATR Bond"    => atrBandBot
+    // 计算价格限制
+    price_limit   := (entryPrice - (atrValue * i_ATRStretch)) * discount
+    price_limit   := math.round(price_limit, i_PricePrecision)
+
+    // 计算订单大小
+    multiplier      = math.pow(i_ReentryMultiplier, strategy.opentrades)
+    orderSize       = calculateQty(i_L1OrderSize, price_limit, i_QtyPrecision, multiplier, i_QtyMinimum) 
+    tradeName       = generateOrderName(i_L1OrderSize, totalOrder)
+    // 创建限制订单消息
+    message         := JsonStr.createLimitOrderMessage(i_AlertName, symbol, price_limit, orderSize)
+
+    // 发送开仓提醒
+    alert(message, alert.freq_once_per_bar)
+    // 提交限价订单
+    strategy.entry(tradeName, strategy.long, limit=price_limit, comment = tradeName, qty = orderSize)
+    
+// 关闭所有交易条件
+if isSellCondition
+    // 更新全局变量
+    lastExitAt      := bar_index
+    buyAtIndex      := na
+    totalOrder      += strategy.opentrades
+    openLimits      := 0
+    alertSell       := true
+
+    // 创建关闭所有交易消息
+    message := JsonStr.createCloseAllMessage(i_AlertName, symbol, close)
+    
+    // 发送关闭所有交易提醒
+    alert(message, alert.freq_once_per_bar)
+    // 取消所有策略订单
+    strategy.cancel_all()
+    // 关闭所有交易
+    strategy.close_all()
+    
+// 绘制数据到图表
+plot(price_limit, "L1", color=color.new(color.teal, 5), style = plot.style_linebr, linewidth = 1, force_overlay = true)
+plotshape(alertBuy, "Alert Buy", style = shape.xcross, color = color.blue, location = location.bottom, force_overlay = true, size = size.small)
+plotshape(alertCancel, "Alert Cancel", style = shape.cross, color = color.yellow, location = location.bottom, force_overlay = true, size = size.small)
+plotshape(alertSell, "Alert Sell", style = shape.triangleup, color = color.red, location = location.bottom, force_overlay = true, size = size.small)
+
+plot(emaShortTerm, "ATR Band Middle", color.blue, force_overlay = true)
+plot(atrBandTop, "ATR Band Top", color=color.new(color.red, 10), force_overlay = true)
+plot(atrBandTop2x, "ATR Band Top 2x", color=color.new(color.red, 40), force_overlay = true)
+plot(atrBandBot, "ATR Band Bottom", color=color.yellow, force_overlay = true)
+plot(emaVol, "Volatility Band", color.green, force_overlay = true)
+plot(volatility, "Volatility", color=color.maroon, style = plot.style_histogram, linewidth = 2)

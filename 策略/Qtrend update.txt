@@ -1,0 +1,57 @@
+//@version=5
+strategy("Q-Trend Strategy", overlay=true,initial_capital = 100,default_qty_value = 0.02,commission_value = 0.06)
+
+// Inputs
+src = input(close, "Source", group = "Main settings")
+p = input.int(200, "Trend period", group = "Main settings", tooltip = "Changes STRONG signals' sensitivity.", minval = 1)
+atr_p = input.int(14, "ATR Period", group = "Main settings", minval = 1)
+mult = input.float(1.0, "ATR Multiplier", step = 0.1, group = "Main settings", tooltip = "Changes sensitivity: higher period = higher sensitivty.")
+mode = input.string("Type A", "Signal mode", options = ["Type A", "Type B"], group = "Mode")
+use_ema_smoother = input.string("No", "Smooth source with EMA?", options = ["Yes", "No"], group = "Source")
+src_ema_period = input.int(3, "EMA Smoother period", group = "Source")
+color_bars = input(false, "Color bars?", group = "Addons")
+show_tl = input(false, "Show trend line?", group = "Addons")
+
+// Calculations
+src := use_ema_smoother == "Yes" ? ta.ema(src, src_ema_period) : src
+
+h = ta.highest(src, p)
+l = ta.lowest(src, p)
+d = h - l
+
+m = (h + l) / 2
+m := bar_index > p ? m[1] : m
+
+atr = ta.atr(atr_p)[1]
+epsilon = mult * atr
+
+change_up = (mode == "Type B" ? ta.cross(src, m + epsilon) : ta.crossover(src, m + epsilon)) or src > m + epsilon
+change_down = (mode == "Type B" ? ta.cross(src, m - epsilon) : ta.crossunder(src, m - epsilon)) or src < m - epsilon
+
+m := (change_up or change_down) and m != m[1] ? m : change_up ? m + epsilon : change_down ? m - epsilon : nz(m[1], m)
+
+
+// Plotting the trend line
+plot(show_tl ? m : na, "Trend Line", color=color.new(color.blue, 0), linewidth=2)
+
+// Optional: Color bars based on the trend direction
+barcolor(color_bars ? (change_up ? color.green : change_down ? color.red : na) : na)
+
+
+Multiplier = input(2,"Atr Multiplier ")
+atrlength =input(14,"ATR Length")
+offset = input(0.5,"Trail offset")
+
+longCondition = change_up 
+if (longCondition)
+    strategy.entry("Long", strategy.long)
+// Define trailing stop for long positions
+trailStopLong = ta.atr(atrlength) * Multiplier
+strategy.exit("Exit Long", "Long", trail_points = trailStopLong, trail_offset = trailStopLong * offset)
+
+shortCondition = change_down
+if (shortCondition)
+    strategy.entry("Short", strategy.short)
+// Define trailing stop for short positions
+trailStopShort = ta.atr(atrlength) * Multiplier 
+strategy.exit("Exit Short", "Short", trail_points = trailStopShort, trail_offset = trailStopShort * offset)

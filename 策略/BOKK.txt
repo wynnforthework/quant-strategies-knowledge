@@ -1,0 +1,58 @@
+//@version=5
+
+strategy('NY', overlay=true, close_entries_rule="ANY", pyramiding=1, slippage=1, commission_type=strategy.commission.percent, commission_value=.04, initial_capital=1000)
+
+n = input(title='period', defval=3)
+
+
+n2ma = 2 * ta.wma(close, math.round(n / 2))
+nma = ta.wma(close, n)
+diff = n2ma - nma
+sqn = math.round(math.sqrt(n))
+
+
+n2ma1 = 2 * ta.wma(close[1], math.round(n / 2))
+nma1 = ta.wma(close[1], n)
+diff1 = n2ma1 - nma1
+sqn1 = math.round(math.sqrt(n))
+
+
+n1 = ta.wma(diff, sqn)
+n2 = ta.wma(diff1, sqn)
+c = n1 > n2 ? color.green : color.red
+
+i = input(1)
+PP = close[i]
+
+length1 = input.int(20, minval=1)
+src = input(close, title='Source')
+mult = input.float(2.0, minval=0.001, maxval=10, step=0.2)
+basis = ta.sma(src, length1)
+dev = mult * ta.stdev(src, length1)
+upper = basis + dev
+lower = basis - dev
+
+
+TP = input(500) * 10
+SL = input(500) * 10
+TS = input(20) * 10
+TO = input(10) * 10
+CQ = 100
+
+TPP = TP > 0 ? TP : na
+SLP = SL > 0 ? SL : na
+TSP = TS > 0 ? TS : na
+TOP = TO > 0 ? TO : na
+
+longCondition = ta.crossover(n1, lower)
+if longCondition
+    strategy.entry('Long', strategy.long)
+
+
+shortCondition = ta.crossunder(n1, upper)
+if shortCondition
+    strategy.entry('Short', strategy.short)
+
+strategy.exit('Close Short', 'Short', qty_percent=CQ, profit=TPP, loss=SLP, trail_points=TSP, trail_offset=TOP)
+strategy.exit('Close Long', 'Long', qty_percent=CQ, profit=TPP, loss=SLP, trail_points=TSP, trail_offset=TOP)
+

@@ -1,0 +1,66 @@
+//@version=5
+strategy("Multi-Order Breakout Strategy Long and Short", overlay=true, initial_capital=10000, default_qty_type=strategy.percent_of_equity, default_qty_value=10, pyramiding=100)
+
+// 参数
+enable_long = input.bool(true, "启用做多策略")
+enable_short = input.bool(true, "启用做空策略")
+risk_per_trade = input.float(1.0, "每笔交易风险")
+lookback = input(20, "回看周期")
+breakout_mult = input.float(2.0, "突破倍数")
+stop_loss_percent = input.float(2.0, "止损百分比")
+max_positions = input(5, "最大开仓数量")
+atr_period = input(14, "ATR周期")
+ma_len = input(100, "均线长度")
+
+// 计算指标
+[middle, upper, lower] = ta.bb(close, lookback, breakout_mult)
+atr = ta.atr(atr_period)
+sar = ta.sar(0.02, 0.02, 0.2)
+ma = ta.ema(close, ma_len)
+plot(ma, color=color.white)
+
+// 入场条件
+long_condition = close > upper and close > sar and close > ma
+short_condition = close < lower and close < sar and close < ma
+
+// 出场条件
+exit_long_condition = ta.crossunder(close, middle) or ta.crossunder(close, sar)
+exit_short_condition = ta.crossover(close, middle) or ta.crossover(close, sar)
+
+// 开仓数量计数
+var open_long_positions = 0
+var open_short_positions = 0
+
+// 动态仓位计算
+position_size = (strategy.equity * risk_per_trade/100) / (close * stop_loss_percent / 100)
+
+// 策略执行
+if (enable_long and long_condition and open_long_positions < max_positions and atr > ta.sma(atr, 100) and position_size > 0)
+    strategy.entry("Long " + str.tostring(open_long_positions + 1), strategy.long, qty=position_size)
+    open_long_positions := open_long_positions + 1
+
+if (enable_short and short_condition and open_short_positions < max_positions and atr > ta.sma(atr, 100) and position_size > 0)
+    strategy.entry("Short " + str.tostring(open_short_positions + 1), strategy.short, qty=position_size)
+    open_short_positions := open_short_positions + 1
+
+// 应用固定止损
+for i = 1 to max_positions
+    if enable_long
+        strategy.exit("Long SL " + str.tostring(i), "Long " + str.tostring(i), stop=strategy.position_avg_price * (1 - stop_loss_percent/100))
+    if enable_short
+        strategy.exit("Short SL " + str.tostring(i), "Short " + str.tostring(i), stop=strategy.position_avg_price * (1 + stop_loss_percent/100))
+
+// 根据出场条件平仓
+if (enable_long and exit_long_condition and open_long_positions > 0)
+    strategy.close_all("Long")
+    open_long_positions := 0
+
+if (enable_short and exit_short_condition and open_short_positions > 0)
+    strategy.close_all("Short")
+    open_short_positions := 0
+
+// 绘图
+plot(upper, "上轨", color.blue)
+plot(lower, "下轨", color.blue)
+plot(middle, "中轨", color.orange)
+plot(sar, "SAR", color.purple, style=plot.style_cross)

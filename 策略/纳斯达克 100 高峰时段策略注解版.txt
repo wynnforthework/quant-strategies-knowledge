@@ -1,0 +1,98 @@
+//@version=5
+// 定义策略名称，启用图表上的绘图，并设置默认交易为使用权益百分比，交易量为1.5%。
+strategy("NASDAQ 100 Peak Hours Strategy", overlay=true, default_qty_type=strategy.percent_of_equity, default_qty_value=1.5)
+
+// 定义交易时段的开始时间和结束时间（常规交易时段为09:30到11:30）。
+startSession = timestamp("GMT-5", year, month, dayofmonth, 09, 30)
+endSession = timestamp("GMT-5", year, month, dayofmonth, 11, 30)
+
+// 定义扩展交易时段的开始时间和结束时间（从08:00到16:00）。
+extendedStartSession = timestamp("GMT-5", year, month, dayofmonth, 08, 00)
+extendedEndSession = timestamp("GMT-5", year, month, dayofmonth, 16, 00)
+
+// 定义EMA的周期、RSI的周期、ATR的周期以及计算VWAP的参数。
+longTermEmaLength = 21 // 长期EMA周期为21
+shortTermEmaLength = 9  // 短期EMA周期为9
+rsiLength = 14  // RSI的计算周期为14
+atrLength = 14  // ATR的计算周期为14
+vwap = ta.vwap(hlc3)  // 计算VWAP，使用(高+低+收盘)/3作为hlc3
+
+// 计算长期和短期EMA、RSI、ATR等指标。
+longTermEma = ta.ema(close, longTermEmaLength)  // 计算21周期的EMA
+shortTermEma = ta.ema(close, shortTermEmaLength)  // 计算9周期的EMA
+rsi = ta.rsi(close, rsiLength)  // 计算14周期的RSI
+atr = ta.atr(atrLength)  // 计算14周期的ATR
+volatilityFilter = atr > ta.sma(atr, 20)  // 波动率过滤条件：当前ATR大于其20周期的SMA
+
+// 确定长期EMA和短期EMA的方向，以用于趋势确认。
+longEmaDirection = longTermEma > ta.ema(longTermEma[1], 3)  // 如果当前EMA高于前3个周期的EMA，则为上涨趋势
+shortEmaDirection = shortTermEma > ta.ema(shortTermEma[1], 3)  // 如果当前短期EMA高于前3个周期的EMA，则为上涨趋势
+
+// 定义交易窗口条件：在扩展交易时间内，并且波动率条件满足时，允许交易。
+isTradeWindow = (time >= extendedStartSession and time <= extendedEndSession) and volatilityFilter
+
+// 定义多头交易条件：收盘价高于短期EMA，短期EMA高于长期EMA，EMA方向向上，RSI大于50，价格高于VWAP，并且在常规交易时段内。
+longCondition = (close > shortTermEma) and (shortTermEma > longTermEma) and longEmaDirection and shortEmaDirection and (rsi > 50) and (close > vwap) and isTradeWindow and (time >= startSession and time <= endSession)
+
+// 定义空头交易条件：收盘价低于短期EMA，短期EMA低于长期EMA，EMA方向向下，RSI小于50，价格低于VWAP，并且在常规交易时段内。
+shortCondition = (close < shortTermEma) and (shortTermEma < longTermEma) and not longEmaDirection and not shortEmaDirection and (rsi < 50) and (close < vwap) and isTradeWindow and (time >= startSession and time <= endSession)
+
+// 初始化用于记录多头和空头入场时间和价格的变量。
+var int longEntryBar = na  // 初始化记录多头入场的bar_index
+var int shortEntryBar = na  // 初始化记录空头入场的bar_index
+var float longEntryPrice = na  // 初始化记录多头入场的价格
+var float shortEntryPrice = na  // 初始化记录空头入场的价格
+
+// 如果满足多头条件，则开多单，并记录入场bar_index和价格。
+if (longCondition)
+    strategy.entry("Long", strategy.long, qty=1.5)  // 以1.5%的权益下多单
+    longEntryBar := bar_index  // 记录入场的bar_index
+    longEntryPrice := close  // 记录入场的价格
+
+// 如果满足空头条件，则开空单，并记录入场bar_index和价格。
+if (shortCondition)
+    strategy.entry("Short", strategy.short, qty=1.5)  // 以1.5%的权益下空单
+    shortEntryBar := bar_index  // 记录入场的bar_index
+    shortEntryPrice := close  // 记录入场的价格
+
+// 设置移动止损的ATR倍数，并计算多头和空头的移动止损点数。
+trailStopATRMultiplier = 1.5  // 移动止损ATR倍数为1.5
+trailStopLong = atr * trailStopATRMultiplier  // 多头移动止损距离等于ATR乘以倍数
+trailStopShort = atr * trailStopATRMultiplier  // 空头移动止损距离等于ATR乘以倍数
+initialStopLossMultiplier = 0.5  // 初始止损ATR倍数为0.5
+
+// 为多头仓位设置退出条件：包括初始止损和移动止损。
+strategy.exit("Exit Long", "Long", stop=close - atr * initialStopLossMultiplier, trail_points=trailStopLong, trail_offset=trailStopLong / 2)  // 设置移动止损和初始止损
+
+// 为空头仓位设置退出条件：包括初始止损和移动止损。
+strategy.exit("Exit Short", "Short", stop=close + atr * initialStopLossMultiplier, trail_points=trailStopShort, trail_offset=trailStopShort / 2)  // 设置移动止损和初始止损
+
+// 设置保本触发条件：当价格移动超过1.5倍ATR时，设置保本止损。
+breakEvenTrigger = 1.5 * atr  // 保本止损触发条件为1.5倍ATR
+if (strategy.position_size > 0 and close > longEntryPrice + breakEvenTrigger)  // 如果持有多单且价格上涨超过保本触发点
+    strategy.exit("Break-even Long", "Long", stop=longEntryPrice)  // 设置保本止损
+if (strategy.position_size < 0 and close < shortEntryPrice - breakEvenTrigger)  // 如果持有空单且价格下跌超过保本触发点
+    strategy.exit("Break-even Short", "Short", stop=shortEntryPrice)  // 设置保本止损
+
+// 设置时间退出条件：如果持仓时间超过20根bar，则强制平仓。
+timeExitBars = 20  // 持仓时间最大为20根bar
+if (not na(longEntryBar) and bar_index - longEntryBar >= timeExitBars)  // 如果持有多单且时间超过20根bar
+    strategy.close("Long")  // 平仓
+    longEntryBar := na  // 重置多头入场记录
+if (not na(shortEntryBar) and bar_index - shortEntryBar >= timeExitBars)  // 如果持有空单且时间超过20根bar
+    strategy.close("Short")  // 平仓
+    shortEntryBar := na  // 重置空头入场记录
+
+// 设置趋势反转退出条件：当短期EMA和长期EMA发生反转时，退出持仓。
+trendReversalExitLong = (shortTermEma < longTermEma) and not longEmaDirection  // 如果短期EMA下穿长期EMA，且EMA方向改变
+trendReversalExitShort = (shortTermEma > longTermEma) and not shortEmaDirection  // 如果短期EMA上穿长期EMA，且EMA方向改变
+if (strategy.position_size > 0 and trendReversalExitLong)  // 如果持有多单且发生趋势反转
+    strategy.close("Long")  // 平仓
+if (strategy.position_size < 0 and trendReversalExitShort)  // 如果持有空单且发生趋势反转
+    strategy.close("Short")  // 平仓
+
+// 设置最大回撤保护：如果权益回撤超过设定值，则取消所有订单并平仓。
+maxDrawdown = 20  // 最大允许回撤为20%
+if (strategy.equity / strategy.initial_capital < 1 - (maxDrawdown / 100.0))  // 如果当前权益回撤超过20%
+    strategy.cancel_all()  // 取消所有订单
+    strategy.close_all()  // 平掉所有仓位

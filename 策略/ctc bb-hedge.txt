@@ -1,0 +1,444 @@
+//@version=5
+strategy("CTC BB Hedge Strategy 07-2024.1", max_bars_back = 1000, overlay=false, initial_capital = 10000, calc_on_every_tick = false,
+ default_qty_type=strategy.percent_of_equity, default_qty_value=100, pyramiding=1, 
+ commission_type=strategy.commission.percent,commission_value=0.05)
+ 
+//2024/7/2 add ma filter
+// Function to calculate Pearson correlation coefficient
+pearsonCorrelation(x, y, n) =>
+    sumX = math.sum(x, n)
+    sumY = math.sum(y, n)
+    sumXY = math.sum(x * y, n)
+    sumX2 = math.sum(x * x, n)
+    sumY2 = math.sum(y * y, n)
+    
+    numerator = n * sumXY - sumX * sumY
+    denominator = math.sqrt((n * sumX2 - sumX * sumX) * (n * sumY2 - sumY * sumY))
+    
+    correlation = denominator != 0 ? numerator / denominator : 0
+    correlation
+    
+symbol2 = input.symbol("OKX:ETHUSDT", "Symbol 2", group = "Symbol")
+correlationThreshold = input.float(-0.5, "Correlation Threshold", group = "Symbol")
+correlationLen = input.int(20, "Correlation Length", group = "Symbol")
+
+tradeType = input.string("Trade %", "Trade Type", options = ["Trade %", "Risk %", "Fixed USD"], group = "Money Management")
+longPercent = input.float(defval = 50, minval = 0, title = "long Percent", group = "Money Management")
+shortPercent = input.float(defval = 50, minval = 0, title = "Short Percent", group = "Money Management")
+leverageLimit = input.float(5, title = "Leverage Limit", step = 0.1, group = "Money Management")
+
+useAtrTpSl = input.bool(true, "Use ATR TP/SL", tooltip = "When Set ATR TP/SL to true, it will ignore Fixed TP/SL settings", group = "ATR")
+atrLen = input.int(14, "ATR Length", group = "ATR")
+stopLossAtrMul = input.float(4.0, "ATR Stoploss Multiplier", group = "ATR")
+takeProfitAtrMul = input.float(6.0, "ATR Take Profit Multiplier", group = "ATR")
+
+atr = ta.atr(atrLen)
+
+// Take Profit
+profitPct = input.float(20, "Take Profit (%)", step=0.1, group = "Fixed TP/SL")
+stopLossPct = input.float(15, "Stop Loss (%)", step=0.1, group = "Fixed TP/SL")
+takeProfitFixedLong = close * (1 + (profitPct / 100))
+takeProfitFixedShort = close * (1 - (profitPct / 100))
+stoplossFixedLong = close * (1 - (stopLossPct / 100))
+stoplossFixedShort = close * (1 + (stopLossPct / 100))
+
+timeframe = timeframe.period
+price2 = request.security(symbol2, timeframe, close, barmerge.gaps_off, barmerge.lookahead_on)
+volume2 = request.security(symbol2, timeframe, volume, barmerge.gaps_off, barmerge.lookahead_on)
+spread = close / price2
+plot(spread, color = color.white)
+
+
+bbLen = input.int(20, title = "BB Length", group = "BB")
+bbMul = input.float(2, step=0.1, title = "BB Multiplier", group = "BB")
+bbMaType = input.string('SMA', title = 'BB MA type', options = ['SMA','EMA', 'WMA', 'HMA'], group = "BB")
+bbSdFromBasis = input.bool(false, title = 'SD From Basis', group = "BB")
+
+useMa = input.bool(true, "Use MA", group = "MA")
+maLen = input.int(50, title = "MA Length", tooltip = "Recommanded 50 for 1D, 105 for 4H", group = "MA")
+
+//adjustTpSlEveryBar = input(true, title = 'Adjust TP/SL Every Bar', group = 'Options')
+
+//chkVolume = input.bool(true, title = 'Check Volume', group = "Options")
+//chkCandle = input.bool(true, title = "Check Candle", group = "Options")
+chkVolume = false
+chkCandle = false
+
+correlation = pearsonCorrelation(close, price2, correlationLen)
+
+BB(src, length, multiplier) =>
+    basis = switch bbMaType
+        'SMA' => middle = ta.sma(src, length)
+        'EMA' => middle = ta.ema(src, length)
+        'WMA' => middle = ta.wma(src, length)    
+        'HMA' => middle = ta.hma(src, length)
+
+    stdevVal = bbSdFromBasis ? ta.stdev(basis, length) : ta.stdev(src, length) 
+    upper = basis + (stdevVal * multiplier)
+    lower = basis - (stdevVal * multiplier)
+    [basis, upper, lower]
+
+//[basis, upper, lower] = ta.bb(close, bbLen, bbMul)
+[basis, upper, lower] = BB(spread, bbLen, bbMul)
+
+plot(upper)
+plot(basis)
+plot(lower)
+
+ma = ta.ema(spread, maLen)
+plot(useMa? ma : na, color=color.red)
+
+
+use_date_range = input(true, title = '----------- Use Date Range ----------', group = "Date Range")
+fromTime = input.time(defval = timestamp("01 Jan 2018 00:00 +0000"), title = "From Time", group = "Date Range")
+toTime = input.time(defval = timestamp("31 Dec 2099 00:00 +0000"), title = "To Time", group = "Date Range")
+
+in_date_range = use_date_range ? (time >= fromTime) and (time <= toTime) : true
+
+
+var float qtyLimit = 0.
+var float qtyLong = 0.
+var float qtyShort = 0.
+
+bbPercent = math.abs(basis - spread) / spread
+
+qtyLimit := math.round_to_mintick(strategy.equity / close * leverageLimit)
+
+if tradeType == "Risk %"
+    qtyLong := strategy.equity * longPercent / 100  / bbPercent / close
+    qtyShort :=  strategy.equity * shortPercent / 100  / bbPercent / close
+else if tradeType == "Trade %"   
+    qtyLong := strategy.equity * longPercent / 100 / close
+    qtyShort := strategy.equity * shortPercent / 100 / close
+else
+    qtyLong := longPercent / close
+    qtyShort := shortPercent / close
+
+qtyLong := math.min(qtyLong, qtyLimit)
+qtyShort := math.min(qtyShort, qtyLimit)
+
+
+takeProfit_long =  close * (1 + (profitPct / 100))
+takeProfit_short = close * (1 - (profitPct / 100))
+
+buySignal = spread > upper and in_date_range and (chkCandle ? close > open : true) and (chkVolume ? volume + volume2 > volume[1] + volume2[1]: true) and (useMa ? spread > ma : true) and (correlation <= correlationThreshold) //and (correlation <= correlation[1])
+sellSignal = spread < lower and in_date_range and (chkCandle ? close < open : true) and (chkVolume ? volume + volume2 > volume[1] + volume2[1] : true) and (useMa ? spread < ma : true) and (correlation <= correlationThreshold) //and (correlation <= correlation[1])
+
+
+closeBuy =  spread < basis 
+closeSell =  spread > basis
+
+longStop = close - atr * stopLossAtrMul
+longLimit = close + atr * takeProfitAtrMul
+shortStop = close + atr * stopLossAtrMul
+shortLimit = close - atr * takeProfitAtrMul
+
+// Strategy Conditions
+if (buySignal)
+    strategy.entry("Long", strategy.long, qty = qtyLong)
+
+    if useAtrTpSl
+        strategy.exit("Close Long", "Long", limit = longLimit, stop = longStop, comment_profit = "TP", comment_loss = "SL")
+    else
+        strategy.exit("Close Long", "Long", limit = takeProfitFixedLong, stop = stoplossFixedLong, comment_profit = "TP", comment_loss = "SL")
+
+if (sellSignal)
+    strategy.entry("Short", strategy.short, qty = qtyShort)        
+    if useAtrTpSl
+        strategy.exit("Close Short", "Short", limit = shortLimit, stop = shortStop, comment_profit = "TP", comment_loss = "SL")
+    else
+        strategy.exit("Close Short", "Short", limit = takeProfitFixedShort, stop = stoplossFixedShort, comment_profit = "TP", comment_loss = "SL")
+
+if (closeBuy)
+    strategy.close("Long", comment = "Close Long")
+
+if (closeSell)
+    strategy.close("Short", comment = "Close Short")
+
+//if (adjustTpSlEveryBar)
+//    strategy.exit("Close Long", "Long", limit = takeProfit_long, stop = basis, comment_profit = "ATP", comment_loss = "ASL")
+//    strategy.exit("Close Short", "Short", limit = takeProfit_short, stop = basis, comment_profit = "ATP", comment_loss = "ASL")
+
+
+//Show Stats support functions
+
+get_bg_color_grey(row) =>
+    _bgcolor = row % 2 == 0 ? #CACACA : #E5E5E5
+
+get_bg_color_blue(transp=0) =>
+    _bgcolor = color.new(#006bb3, transp)
+
+get_bg_color_green(transp=0) =>
+    _bgcolor = color.new(#A6E59B, transp)
+
+get_bg_color_red(transp=0) =>
+    _bgcolor = color.new(#E59B9B, transp)
+
+get_bg_color_lightblue(transp=0) =>
+    _bgcolor = color.new(#00BFFF, transp)
+
+get_bg_color_orange(transp=0) =>
+    _bgcolor = color.new(#FFA500, transp)
+
+showStats = input.bool(true, "Show Stats", group = "Information")
+
+if showStats 
+    var float lowestCapital = strategy.initial_capital
+    var float maxCapital = strategy.initial_capital
+    var float drawdown = 0
+    var float drawdownPercent = 0
+    var float apr = 0
+    var int first_trade_bar_index = 0
+    var float trade_days = 0
+    int rowsforstats = 20
+    table sostats = table.new(position.top_right, columns=1, rows=rowsforstats, frame_width=1, frame_color=color.black, force_overlay = true)
+    
+    maxCapital := math.max(strategy.initial_capital + strategy.netprofit, maxCapital)
+    
+
+    if (strategy.opentrades > 0)
+        if first_trade_bar_index == 0
+            first_trade_bar_index := bar_index
+
+    if first_trade_bar_index > 0
+        trade_days := timeframe.in_seconds() * (bar_index - first_trade_bar_index) / 60 / 60 / 24
+        if trade_days > 0
+            apr := (strategy.netprofit + strategy.openprofit) / strategy.initial_capital / trade_days * 365
+
+    lowestCapital := math.min(lowestCapital, strategy.equity)
+    
+    //if strategy.openprofit < 0
+    //    drawdown := math.max(maxCapital - strategy.equity, drawdown)
+    //    drawdownPercent := math.max(drawdownPercent, drawdown / (maxCapital))
+    drawdownPercent := math.max(drawdownPercent, strategy.max_drawdown / (maxCapital))
+
+    var string _text = ""
+
+    _row = 0
+
+    table.cell(sostats, column=0, row=_row, text='CTC BB Hedge : ' + str.tostring(syminfo.basecurrency) + '/' + str.tostring(syminfo.currency) + ' - ' + timeframe.period, text_halign=text.align_left, text_size=size.small, text_color=color.white,  bgcolor=color.green)
+    _row := _row + 1
+
+    table.cell(sostats, column=0, row=_row, text=str.format("Trade Type : {0}", tradeType), text_halign=text.align_left, text_color=color.black, text_size=size.small, bgcolor=get_bg_color_grey(_row))
+    _row := _row + 1
+
+    if tradeType == "Fixed USD"
+        table.cell(sostats, column=0, row=_row, text=str.format("Long USD : {0, number}", longPercent), text_halign=text.align_left, text_color=color.black, text_size=size.small, bgcolor=get_bg_color_grey(_row))
+        _row := _row + 1
+
+        table.cell(sostats, column=0, row=_row, text=str.format("Short USD : {0, number}", shortPercent), text_halign=text.align_left, text_color=color.black, text_size=size.small, bgcolor=get_bg_color_grey(_row))
+        _row := _row + 1
+    else
+        table.cell(sostats, column=0, row=_row, text=str.format("Long % : {0, number, percent}", longPercent / 100), text_halign=text.align_left, text_color=color.black, text_size=size.small, bgcolor=get_bg_color_grey(_row))
+        _row := _row + 1
+
+        table.cell(sostats, column=0, row=_row, text=str.format("Short % : {0, number, percent}", shortPercent / 100), text_halign=text.align_left, text_color=color.black, text_size=size.small, bgcolor=get_bg_color_grey(_row))
+        _row := _row + 1
+
+    table.cell(sostats, column=0, row=_row, text=str.format("Leverage Limit : {0, number}", leverageLimit), text_halign=text.align_left, text_color=color.black, text_size=size.small, bgcolor=get_bg_color_grey(_row))
+    _row := _row + 1
+
+    if useAtrTpSl
+        table.cell(sostats, column=0, row=_row, text=str.format("ATR / TP / SL : {0, number} / {1, number} / {2, number}", atrLen, takeProfitAtrMul, stopLossAtrMul), text_halign=text.align_left, text_color=color.black, text_size=size.small, bgcolor=get_bg_color_grey(_row))
+    else
+        table.cell(sostats, column=0, row=_row, text=str.format("TP / SL : {0, number}% / {1, number}%", profitPct, stopLossPct), text_halign=text.align_left, text_color=color.black, text_size=size.small, bgcolor=get_bg_color_grey(_row))
+    _row := _row + 1
+
+    table.cell(sostats, column=0, row=_row, text=str.format("BB Length : {0, number}", bbLen), text_halign=text.align_left, text_color=color.black, text_size=size.small, bgcolor=get_bg_color_grey(_row))
+    _row := _row + 1
+
+    table.cell(sostats, column=0, row=_row, text=str.format("BB Multiplier : {0, number, #.####}", bbMul), text_halign=text.align_left, text_color=color.black, text_size=size.small, bgcolor=get_bg_color_grey(_row))
+    _row := _row + 1
+
+    table.cell(sostats, column=0, row=_row, text=str.format("BB MA Type : {0}", bbMaType), text_halign=text.align_left, text_color=color.black, text_size=size.small, bgcolor=get_bg_color_grey(_row))
+    _row := _row + 1
+
+    table.cell(sostats, column=0, row=_row, text=str.format("BB SD From Basis : {0}", bbSdFromBasis), text_halign=text.align_left, text_color=color.black, text_size=size.small, bgcolor=get_bg_color_grey(_row))
+    _row := _row + 1
+
+    table.cell(sostats, column=0, row=_row, text=str.format("Use MA : {0}", useMa), text_halign=text.align_left, text_color=color.black, text_size=size.small, bgcolor=get_bg_color_grey(_row))
+    _row := _row + 1
+
+    table.cell(sostats, column=0, row=_row, text=str.format("Use MA Length  : {0}", maLen), text_halign=text.align_left, text_color=color.black, text_size=size.small, bgcolor=get_bg_color_grey(_row))
+    _row := _row + 1
+
+    table.cell(sostats, column=0, row=_row, text=str.format("Correlation Threshold: {0}", correlationThreshold), text_halign=text.align_left, text_color=color.black, text_size=size.small, bgcolor=get_bg_color_grey(_row))
+    _row := _row + 1
+
+    table.cell(sostats, column=0, row=_row, text=str.format("Correlation : {0}", correlation), text_halign=text.align_left, text_color=color.black, text_size=size.small, bgcolor=get_bg_color_grey(_row))
+    _row := _row + 1
+
+    table.cell(sostats, column=0, row=_row, text=str.format('Initial Capital : {0, number, #.####}', strategy.initial_capital), text_halign=text.align_left, text_color=color.black, text_size=size.small, bgcolor=get_bg_color_grey(_row))
+    _row := _row + 1
+
+    table.cell(sostats, column=0, row=_row, text=str.format('Current Capital : {0, number, #.####}', strategy.equity), text_halign=text.align_left, text_color=color.black, text_size=size.small, bgcolor=get_bg_color_grey(_row))
+    _row := _row + 1
+
+    table.cell(sostats, column=0, row=_row, text=str.format('Drawdown : {0, number, #.####} [{1, number, percent}] ', strategy.max_drawdown, drawdownPercent), text_halign=text.align_left, text_color=color.black, text_size=size.small, bgcolor=get_bg_color_grey(_row))
+    _row := _row + 1
+
+    table.cell(sostats, column=0, row=_row, text=str.format('Net PnL : {0, number, #.####} [{1, number, percent}]', strategy.netprofit, (strategy.equity - strategy.initial_capital) /strategy.initial_capital), text_halign=text.align_left, text_color=color.black, text_size=size.small, bgcolor=get_bg_color_grey(_row))
+    _row := _row + 1
+
+    table.cell(sostats, column=0, row=_row, text=str.format('Open PnL : {0, number, #.####}', strategy.openprofit), text_halign=text.align_left, text_color=color.black, text_size=size.small, bgcolor=get_bg_color_grey(_row))
+    _row := _row + 1
+
+    table.cell(sostats, column=0, row=_row, text=str.format("APR : {0, number, percent}", apr), text_halign=text.align_left, text_color=color.black, text_size=size.small, bgcolor=get_bg_color_grey(_row))
+    _row := _row + 1
+
+
+
+///////////////////
+// MONTHLY TABLE //
+
+showMonthlyReturns = input.bool(true, "Show Monthly Returns", group = "Information")
+i_eq_to_dd =            input.string("Simple Equity", "Mode", ["Simple Equity", "Compound Equity", "Drawdown"], group = "R & DD Table")
+i_precision =           input.int(2, "Return Precision", group = "R & DD Table")
+i_headers_col =         input.color(#D4D4D4, "Headers Color", group = "R & DD Table")
+i_headers_text_col =    input.color(color.black, "Headers Text Color", group = "R & DD Table")
+i_pos_col =             input.color(color.green, "Positive Color", group = "R & DD Table")
+i_neg_col =             input.color(color.red, "Negative Color", group = "R & DD Table")
+i_zero_col =            input.color(#DDDDDD, "Zero Color", group = "R & DD Table")
+i_cell_text_col =       input.color(color.white, "Cell Text Color", group = "R & DD Table")
+
+
+// TIME {
+var month_times = array.new_int(0)                                                              // Array of all month times  
+new_month = month(time) != month(time[1]) 
+if(new_month or barstate.isfirst)
+    array.push(month_times, time)
+
+var year_times = array.new_int(0)                                                               
+new_year = year(time) != year(time[1])  
+if (new_year or barstate.isfirst)
+    array.push(year_times, time)
+//}
+
+// SIMPLE EQUITY CALCULATIONS {
+// Simple equity is strictly calculated from start to end of each month/year equity. There is no compound
+var monthly_simp_pnls = array.new_float(0)                                                      // Array of all monthly profits and losses
+var yearly_simp_pnls = array.new_float(0)                                                       
+
+if(i_eq_to_dd == "Simple Equity")
+    var initial_monthly_equity = strategy.equity                                                // Starting equity for each month
+    cur_month_pnl = nz((strategy.equity - initial_monthly_equity) / initial_monthly_equity)     // Current month's equity change
+    if(new_month or barstate.isfirst)
+        initial_monthly_equity := strategy.equity
+        array.push(monthly_simp_pnls, cur_month_pnl)
+    else 
+        array.set(monthly_simp_pnls, array.size(monthly_simp_pnls) - 1, cur_month_pnl)
+    
+    var initial_yearly_equity = strategy.equity
+    cur_year_pnl = nz((strategy.equity - initial_yearly_equity) / initial_yearly_equity)
+    if (new_year or barstate.isfirst)
+        initial_yearly_equity := strategy.equity
+        array.push(yearly_simp_pnls, cur_year_pnl)
+    else 
+        array.set(yearly_simp_pnls, array.size(yearly_simp_pnls) - 1, cur_year_pnl)
+// }
+
+// COMPOUND EQUITY CALCULATIONS {
+// Compound equity is strictly calculated based on equity state from the beginning of time until the end of each month/year equity. It shows the exact equity movement through time
+var monthly_comp_pnls = array.new_float(0)                                                      // Array of all monthly profits and losses
+var yearly_comp_pnls = array.new_float(0)                                                       
+
+if(i_eq_to_dd == "Compound Equity")
+    var initial_equity = strategy.equity                                                
+    cur_month_pnl = nz((strategy.equity - initial_equity) / initial_equity)                     // Current month's equity change
+    if(new_month or barstate.isfirst)
+        array.push(monthly_comp_pnls, cur_month_pnl)
+    else 
+        array.set(monthly_comp_pnls, array.size(monthly_comp_pnls) - 1, cur_month_pnl)
+    
+    cur_year_pnl = nz((strategy.equity - initial_equity) / initial_equity)
+    if (new_year or barstate.isfirst)
+        array.push(yearly_comp_pnls, cur_year_pnl)
+    else 
+        array.set(yearly_comp_pnls, array.size(yearly_comp_pnls) - 1, cur_year_pnl)
+// }
+    
+// DRAWDOWN CALCULATIONS {
+// Drawdowns are calculated from highest equity to lowest trough for the month/year
+var monthly_dds = array.new_float(0)                                                            // Array of all monthly drawdowns
+var yearly_dds = array.new_float(0)                                                             
+
+if (i_eq_to_dd == "Drawdown")
+    total_equity = strategy.equity - strategy.openprofit                        
+    
+    var cur_month_dd = 0.0  
+    var m_ATH = total_equity                                                                    // Monthly All-Time-High (ATH). It is reset each month
+    m_ATH := math.max(total_equity, nz(m_ATH[1]))
+    m_drawdown = -math.abs(total_equity / m_ATH * 100 - 100) / 100                              // Drawdown at current bar
+    if(m_drawdown < cur_month_dd)
+        cur_month_dd := m_drawdown
+    if(new_month or barstate.isfirst)
+        cur_month_dd := 0.0
+        m_ATH := strategy.equity - strategy.openprofit
+        array.push(monthly_dds, 0)
+    else 
+        array.set(monthly_dds, array.size(monthly_dds) - 1, cur_month_dd)
+    
+    var cur_year_dd = 0.0
+    var y_ATH = total_equity
+    y_ATH := math.max(total_equity, nz(y_ATH[1]))
+    y_drawdown = -math.abs(total_equity / y_ATH * 100 - 100) / 100
+    if(y_drawdown < cur_year_dd)
+        cur_year_dd := y_drawdown
+    if (new_year or barstate.isfirst)
+        cur_year_dd := 0.0
+        y_ATH := strategy.equity - strategy.openprofit
+        array.push(yearly_dds, 0)
+    else 
+        array.set(yearly_dds, array.size(yearly_dds) - 1, cur_year_dd) 
+// }
+
+// TABLE LOGIC { 
+var main_table = table(na)
+table.clear(main_table, 0, 0, 13, new_year ? array.size(year_times) - 1 : array.size(year_times))
+main_table := table.new(position.bottom_left, columns = 14, rows = array.size(year_times) + 1, border_width = 1, force_overlay = true)
+
+t_set_headers() =>                                                                              // Sets time headers of the table
+    // Set month headers
+    table.cell(main_table, 0,  0, "",     text_color = i_headers_text_col, bgcolor = i_headers_col, text_size = size.small)
+    table.cell(main_table, 1,  0, "Jan",  text_color = i_headers_text_col, bgcolor = i_headers_col, text_size = size.small)
+    table.cell(main_table, 2,  0, "Feb",  text_color = i_headers_text_col, bgcolor = i_headers_col, text_size = size.small)
+    table.cell(main_table, 3,  0, "Mar",  text_color = i_headers_text_col, bgcolor = i_headers_col, text_size = size.small)
+    table.cell(main_table, 4,  0, "Apr",  text_color = i_headers_text_col, bgcolor = i_headers_col, text_size = size.small)
+    table.cell(main_table, 5,  0, "May",  text_color = i_headers_text_col, bgcolor = i_headers_col, text_size = size.small)
+    table.cell(main_table, 6,  0, "Jun",  text_color = i_headers_text_col, bgcolor = i_headers_col, text_size = size.small)
+    table.cell(main_table, 7,  0, "Jul",  text_color = i_headers_text_col, bgcolor = i_headers_col, text_size = size.small)
+    table.cell(main_table, 8,  0, "Aug",  text_color = i_headers_text_col, bgcolor = i_headers_col, text_size = size.small)
+    table.cell(main_table, 9,  0, "Sep",  text_color = i_headers_text_col, bgcolor = i_headers_col, text_size = size.small)
+    table.cell(main_table, 10, 0, "Oct",  text_color = i_headers_text_col, bgcolor = i_headers_col, text_size = size.small)
+    table.cell(main_table, 11, 0, "Nov",  text_color = i_headers_text_col, bgcolor = i_headers_col, text_size = size.small)
+    table.cell(main_table, 12, 0, "Dec",  text_color = i_headers_text_col, bgcolor = i_headers_col, text_size = size.small)
+    table.cell(main_table, 13, 0, str.tostring(i_eq_to_dd), text_color = i_headers_text_col, bgcolor = i_headers_col, text_size = size.small)
+
+    // Set year headers
+    for i = 0 to array.size(year_times) - 1
+        table.cell(main_table, 0,  i + 1, str.tostring(year(array.get(year_times, i))), text_color = i_headers_text_col, bgcolor = i_headers_col, text_size = size.small)
+
+t_set_months() =>                                                                               // Sets inner monthly data of the table
+    display_array = switch i_eq_to_dd 
+        "Simple Equity" => monthly_simp_pnls 
+        "Compound Equity" => monthly_comp_pnls
+        => monthly_dds
+    for i = 0 to array.size(month_times) - 1
+        m_row = year(array.get(month_times, i)) - year(array.get(year_times, 0)) + 1
+        m_col = month(array.get(month_times, i)) 
+        m_color = array.get(display_array, i) == 0 ? color.new(i_zero_col, transp = 30) : array.get(display_array, i) > 0 ? color.new(i_pos_col, transp = 30) : color.new(i_neg_col, transp = 30)
+        table.cell(main_table, m_col, m_row, str.tostring(math.round(array.get(display_array, i) * 100, i_precision)), bgcolor = m_color, text_color = i_cell_text_col, text_size = size.small)
+        
+t_set_years() =>                                                                                // Sets inner yearly data of the table
+    display_array = switch i_eq_to_dd 
+        "Simple Equity" => yearly_simp_pnls 
+        "Compound Equity" => yearly_comp_pnls
+        => yearly_dds
+    for i = 0 to array.size(year_times) - 1
+        y_color = array.get(display_array, i) == 0 ? color.new(i_zero_col, transp = 30) : array.get(display_array, i) > 0 ? color.new(i_pos_col, transp = 20) : color.new(i_neg_col, transp = 20)
+        table.cell(main_table, 13, i + 1, str.tostring(math.round(array.get(display_array, i) * 100, i_precision)), bgcolor = y_color, text_color = i_cell_text_col, text_size = size.small)
+
+if showMonthlyReturns
+    t_set_headers() 
+    t_set_months()
+    t_set_years()
